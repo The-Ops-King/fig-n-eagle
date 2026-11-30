@@ -257,6 +257,29 @@ export function renderRoster(cfg, team, day, byHour, { phase = 'confirm', now = 
   return { text, blocks };
 }
 
+// Slack says the message we saved is gone (someone deleted it, or the channel changed).
+const GONE = new Set(['message_not_found', 'channel_not_found', 'thread_not_found', 'is_archived', 'not_in_channel']);
+export const isGone = (e) => GONE.has(e?.slackError);
+
+// Edit the message we posted earlier. If there isn't one, it was deleted, or it lives in a
+// channel we no longer post to, post a fresh one in the configured channel instead.
+// Returns { channel, ts, posted }: posted=true means the caller must save the new ts.
+// `replacement` ({ text, blocks }) is what to post when the old message is gone, if it should
+// differ from the edit (e.g. without @-tags, so a deleted message doesn't re-notify people).
+export async function upsertMessage(cfg, slack, prev, text, blocks, replacement = null) {
+  if (prev && prev.channel === cfg.slack.channelId) {
+    try {
+      await slack.update(prev.channel, prev.ts, text, blocks);
+      return { channel: prev.channel, ts: prev.ts, posted: false };
+    } catch (e) {
+      if (!isGone(e)) throw e;
+    }
+  }
+  const fresh = prev && replacement ? replacement : { text, blocks };
+  const { channel, ts } = await slack.post(cfg.slack.channelId, fresh.text, fresh.blocks);
+  return { channel, ts, posted: true };
+}
+
 // Night before (phase 'plan') and morning (phase 'confirm'):
 // build/extend the roster, block hours in GHL, post a fresh roster message, DM the manager gaps.
 // Re-running keeps existing assignments and only fills holes, so the morning run picks up
@@ -279,12 +302,8 @@ export async function publishRoster(cfg, { ghl, slack, team, day, phase, fresh =
   const msg = renderRoster(cfg, team, day, byHour, { phase, hours: await hoursForDay(cfg, day) });
   await clearCoverMessages(cfg, slack, day).catch((e) => result.errors.push(`Cleaning up cover messages: ${e.message}`));
   const prev = fresh ? null : await store.getRosterPost(cfg.client, day);
-  if (prev) {
-    await slack.update(prev.channel, prev.ts, msg.text, msg.blocks);
-  } else {
-    const { ts } = await slack.post(cfg.slack.channelId, msg.text, msg.blocks);
-    await store.saveRosterPost(cfg.client, day, cfg.slack.channelId, ts);
-  }
+  const out = await upsertMessage(cfg, slack, prev, msg.text, msg.blocks);
+  if (out.posted) await store.saveRosterPost(cfg.client, day, out.channel, out.ts);
 
   // Open hours go to the whole pool first; the manager only hears about what's left later.
   await refreshGapBoard(cfg, { slack, team }, day, { post: true }).catch((e) => result.errors.push(`Gap board: ${e.message}`));
@@ -305,12 +324,19 @@ async function refreshRosterMessage(cfg, { slack, team, day }) {
   const byHour = await currentRoster(cfg, day);
   const today = dateKey(Date.now(), cfg.timezone);
   const msg = renderRoster(cfg, team, day, byHour, { phase: day > today ? 'plan' : 'confirm', hours: await hoursForDay(cfg, day) });
-  await slack.update(post.channel, post.ts, msg.text, msg.blocks);
+  const out = await upsertMessage(cfg, slack, post, msg.text, msg.blocks);
+  if (out.posted) await store.saveRosterPost(cfg.client, day, out.channel, out.ts);
 }
 
 async function rosterThread(cfg, slack, day, text, blocks) {
   const post = await store.getRosterPost(cfg.client, day);
-  if (post) return slack.post(post.channel, text, blocks, { thread_ts: post.ts, reply_broadcast: !!blocks });
+  if (post && post.channel === cfg.slack.channelId) {
+    try {
+      return await slack.post(post.channel, text, blocks, { thread_ts: post.ts, reply_broadcast: !!blocks });
+    } catch (e) {
+      if (!isGone(e)) throw e;
+    }
+  }
   return slack.post(cfg.slack.channelId, text, blocks);
 }
 
@@ -520,16 +546,20 @@ export async function refreshGapBoard(cfg, { slack, team }, day, { post = false 
   const tags = team.people.filter((p) => p.slackUserId).map((p) => `<@${p.slackUserId}>`).join(' ');
   const list = open.map((h) => `${hourLabel(h.hour)} ET${h.need > 1 ? ` (needs ${h.need})` : ''}`).join(', ');
   const text = `⚠️ *${when} still needs hot-swap cover:* ${list}\nCan you take one? ${tags}`;
+  const quietText = `⚠️ *${when} still needs hot-swap cover:* ${list}\nCan you take one?`;
   const buttons = open.slice(0, 25).map((h) => ({
     type: 'button', text: { type: 'plain_text', text: `I'll cover ${hourLabel(h.hour)}` }, action_id: `cover_hour_${h.hour}`, value: `${day}|${h.hour}`,
   }));
   const blocks = [{ type: 'section', text: { type: 'mrkdwn', text } }];
-  for (let i = 0; i < buttons.length; i += 5) blocks.push({ type: 'actions', elements: buttons.slice(i, i + 5) });
-  if (board) {
-    await slack.update(board.channel, board.ts, text, blocks);
-  } else if (post) {
-    const posted = await slack.post(cfg.slack.channelId, text, blocks);
-    await store.saveGapBoard(cfg.client, day, posted.channel, posted.ts);
+  const actions = [];
+  for (let i = 0; i < buttons.length; i += 5) actions.push({ type: 'actions', elements: buttons.slice(i, i + 5) });
+  blocks.push(...actions);
+  if (board || post) {
+    // A board deleted by hand comes back on the next refresh, without tags: the pool was
+    // already tagged once today.
+    const quiet = { text: quietText, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: quietText } }, ...actions] };
+    const out = await upsertMessage(cfg, slack, board, text, blocks, quiet);
+    if (out.posted) await store.saveGapBoard(cfg.client, day, out.channel, out.ts);
   }
 }
 
@@ -876,7 +906,8 @@ export async function claimSwap(cfg, { ghl, slack, team, requestId, slackUserId,
     onCall: `${status} Next: text the prospect your Zoom link from GHL.`,
     done: true,
   });
-  await slack.update(req.channel, req.ts, msg.text, msg.blocks);
+  const out = await upsertMessage(cfg, slack, req.channel ? req : null, msg.text, msg.blocks);
+  if (out.posted) await store.setRequestMessage(req.id, out.channel, out.ts, req.escalation_msg_id ?? null);
   if (assignedBy) {
     await slack.dm(slackUserId, `<@${assignedBy}> assigned you a hot swap: *${req.contact_name}* at ${formatTime(Date.parse(req.appt_start), cfg.timezone)} ET. ${status} Text the prospect your Zoom link from GHL.`).catch(() => {});
     return { ok: true, message: `Assigned to ${me.name}. ${status}` };
