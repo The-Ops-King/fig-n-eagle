@@ -57,3 +57,14 @@ test('shipped config is valid', () => {
   const cfg = loadConfig();
   assert.equal(cfg.businesses[0].calendars.length, 4);
 });
+test('mapLimit keeps order and never runs more than the limit at once', async () => {
+  const { mapLimit } = await import('../lib/run.js');
+  let active = 0, peak = 0;
+  const out = await mapLimit([1, 2, 3, 4, 5, 6, 7], 3, async (x) => {
+    active++; peak = Math.max(peak, active);
+    await new Promise((r) => setTimeout(r, 5));
+    active--; return x * 2;
+  });
+  assert.deepEqual(out, [2, 4, 6, 8, 10, 12, 14]);
+  assert.equal(peak, 3);
+});

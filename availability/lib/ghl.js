@@ -10,8 +10,10 @@ export function ghlClient(token, { fetchImpl = fetch } = {}) {
       const res = await fetchImpl(BASE + path, {
         headers: { Authorization: `Bearer ${token}`, Version: VERSION, Accept: 'application/json' },
       });
-      if ((res.status === 429 || res.status >= 500) && attempt < 3) {
-        await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));
+      if ((res.status === 429 || res.status >= 500) && attempt < 5) {
+        const retryAfter = Number(res.headers.get('retry-after'));
+        const wait = retryAfter > 0 ? Math.min(retryAfter * 1000, 10_000) : 1000 * 2 ** attempt;
+        await new Promise((r) => setTimeout(r, wait));
         continue;
       }
       const text = await res.text();
