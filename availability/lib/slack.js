@@ -23,7 +23,9 @@ export function eventText(ev, cal, r, { rules, timezone, now }) {
     return `${name} has had a ${dayWindow(r.window)} booking window since ${shortDate(ev.since, timezone)} (${days(held)}). The goal is 3 days, 4 or 5 is fine.`;
   }
   if (ev.to === 'low') {
-    const head = ev.from === 'low'
+    const head = ev.reason === 'reminder'
+      ? `Reminder: ${name} is still running low, ${plural(r.calls, 'open call')} in its ${dayWindow(r.window)} window.`
+      : ev.reason === 'extended'
       ? `${name} is still low after the change: ${plural(r.calls, 'open call')} in its ${dayWindow(r.window)} window.`
       : `${name} is running low: ${plural(r.calls, 'open call')} left in its ${dayWindow(r.window)} window.`;
     return r.window >= rules.longWindowDays

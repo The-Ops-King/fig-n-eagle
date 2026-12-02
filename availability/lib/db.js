@@ -32,14 +32,14 @@ export async function saveRow(calendarId, business, r) {
   await db`
     INSERT INTO availability_calendars
       (calendar_id, business, status, pending_status, pending_count, window_days, long_since, long_alerted,
-       error_count, error_alerted, last_calls, last_calls_short, checked_at, last_posted_at, last_tighten_at, low_window)
+       error_count, error_alerted, last_calls, last_calls_short, checked_at, last_posted_at, last_tighten_at, low_window, fast_until, last_low_at)
     VALUES (${calendarId}, ${business}, ${r.status}, ${r.pending_status}, ${r.pending_count}, ${r.window_days},
        ${r.long_since}, ${r.long_alerted}, ${r.error_count}, ${r.error_alerted}, ${r.last_calls},
-       ${r.last_calls_short}, ${r.checked_at}, ${r.last_posted_at}, ${r.last_tighten_at}, ${r.low_window})
+       ${r.last_calls_short}, ${r.checked_at}, ${r.last_posted_at}, ${r.last_tighten_at}, ${r.low_window}, ${r.fast_until}, ${r.last_low_at})
     ON CONFLICT (calendar_id) DO UPDATE SET
       business = EXCLUDED.business, status = EXCLUDED.status, pending_status = EXCLUDED.pending_status,
       pending_count = EXCLUDED.pending_count, window_days = EXCLUDED.window_days, long_since = EXCLUDED.long_since,
       long_alerted = EXCLUDED.long_alerted, error_count = EXCLUDED.error_count, error_alerted = EXCLUDED.error_alerted,
       last_calls = EXCLUDED.last_calls, last_calls_short = EXCLUDED.last_calls_short, checked_at = EXCLUDED.checked_at,
-      last_posted_at = EXCLUDED.last_posted_at, last_tighten_at = EXCLUDED.last_tighten_at, low_window = EXCLUDED.low_window`;
+      last_posted_at = EXCLUDED.last_posted_at, last_tighten_at = EXCLUDED.last_tighten_at, low_window = EXCLUDED.low_window, fast_until = EXCLUDED.fast_until, last_low_at = EXCLUDED.last_low_at`;
 }

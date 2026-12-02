@@ -30,13 +30,26 @@ export async function readCalendar(ghl, calId, { now, rules, timezone, wasLow = 
   }
 }
 
-// deps: { ghl, loadRows, saveRow, post, now }
+// The cron runs every fastCheckMinutes (10). A calendar is checked that often while it's low (or
+// turning low) and for fastAfterChangeMinutes (60) after its window was made longer; otherwise
+// every checkMinutes (60). A 1 minute allowance absorbs cron timing jitter.
+export function isDue(prev, now, rules) {
+  if (!prev?.checked_at) return true;
+  const mins = (now - new Date(prev.checked_at).getTime()) / 60_000 + 1;
+  const fast = prev.status === 'low' || prev.pending_status === 'low'
+    || (prev.fast_until && new Date(prev.fast_until).getTime() > now);
+  return mins >= (fast ? rules.fastCheckMinutes : rules.checkMinutes);
+}
+
+// deps: { ghl, loadRows, saveRow, post, now, all? }
 export async function checkBusiness(biz, rules, deps) {
   const { now } = deps;
   const prevRows = await deps.loadRows(biz.key);
   const results = [];
+  const skipped = [];
   for (const cal of biz.calendars) { // one calendar at a time, see MEMBER_CONCURRENCY
     const prev = prevRows.get(cal.id) || null;
+    if (!deps.all && !isDue(prev, now, rules)) { skipped.push(cal.name); continue; }
     const reading = await readCalendar(deps.ghl, cal.id, { now, rules, timezone: biz.timezone, wasLow: prev?.status === 'low' });
     const { row, events } = step(prev, reading, now, rules);
     results.push({ cal, reading, row, events });
@@ -51,8 +64,11 @@ export async function checkBusiness(biz, rules, deps) {
   if (items.length) await deps.post(buildMessage(biz.name, items));
   for (const { cal, row } of results) await deps.saveRow(cal.id, biz.key, row);
 
-  return results.map(({ cal, reading, row, events }) => ({
-    calendar: cal.name, status: row.status, pending: row.pending_status, window: reading.window ?? null,
-    calls: reading.calls ?? null, error: reading.error ?? null, posted: events.map((e) => e.to || e.type),
-  }));
+  return {
+    checked: results.map(({ cal, reading, row, events }) => ({
+      calendar: cal.name, status: row.status, pending: row.pending_status, window: reading.window ?? null,
+      calls: reading.calls ?? null, error: reading.error ?? null, posted: events.map((e) => e.to || e.type),
+    })),
+    skipped,
+  };
 }

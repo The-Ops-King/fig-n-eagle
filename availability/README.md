@@ -1,18 +1,21 @@
 # Availability alerts
 
-Checks each watched GHL calendar every hour and posts to Slack when its booking availability changes status.
+Checks each watched GHL calendar (hourly, or every 10 minutes when it needs watching) and posts to Slack when its booking availability changes status.
 
 ## What it posts
 
 | Status | When | Message |
 |---|---|---|
-| Running low | Fewer than `minCalls` (6) open calls in the calendar's date range. Once low, it stays low until it reaches `clearCalls` (8) | Suggests opening one more day. If the range is already 6+ days, says it needs more closer hours instead. If the range is made longer and it's still low, posts again right away. |
+| Running low | Fewer than `minCalls` (6) open calls in the calendar's date range. Once low, it stays low until it reaches `clearCalls` (8) | Suggests opening one more day. If the range is already 6+ days, says it needs more closer hours instead. Posts once per range size: again right away if the range is made longer and it's still low, otherwise a reminder once every `lowReminderHours` (24). |
 | Room to tighten | A range at least one day shorter would still have `clearCalls` (8) open calls | Suggests the shortest range (never below `minWindowDays`, 3) that still has 8. |
 | Back in range | A calendar leaves one of the two states above | One line. |
 | Long range | The range has been 6 or 7+ days for more than 48 hours | Once per stretch. Dropping below 6 days resets the clock. |
 | Can't read | GHL errors on the same calendar 3 checks in a row | Once, plus one line when it clears. |
 
 A status change has to hold for 2 checks in a row (2 hours) before it posts, so a calendar sitting right at the threshold doesn't post every hour. The very first check reports anything that isn't in range. All alerts from one run go in one Slack message, and each has an "Open calendar" button.
+
+### How often each calendar is checked
+The cron runs every 10 minutes. Each calendar is checked every `checkMinutes` (60), or every `fastCheckMinutes` (10) while it's low or turning low, and for `fastAfterChangeMinutes` (60) after its range is made longer, so a new day that fills up fast is caught within minutes.
 
 ### Posting limits (per calendar)
 - **Running low** is never held back.
@@ -45,9 +48,9 @@ scripts/preview.js    read-only dry run against live GHL
 3. **GHL token**: Fig & Eagle sub-account → Settings → Private Integrations → new token with `calendars.readonly` only. Set it as `GHL_PIT_FIG_N_EAGLE`.
 4. **Slack webhook**: api.slack.com/apps → Create New App → From scratch → Incoming Webhooks → on → Add New Webhook to Workspace → pick the channel. Set the URL as `SLACK_WEBHOOK_URL`.
 5. **`CRON_SECRET`**: any long random string.
-6. Deploy. Test with `curl -H "Authorization: Bearer $CRON_SECRET" https://<deployment>/api/cron/check` (returns each calendar's status as JSON).
+6. Deploy. Test with `curl -H "Authorization: Bearer $CRON_SECRET" "https://<deployment>/api/cron/check?all=1"` (checks every calendar now and returns each one's status as JSON).
 
-Hourly crons need Vercel Pro (Hobby runs crons once a day).
+The 10 minute cron needs Vercel Pro (Hobby runs crons once a day).
 
 ## Changing things
 - **Thresholds**: `rules` in `config/businesses.json`.

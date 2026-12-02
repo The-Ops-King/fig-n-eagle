@@ -6,7 +6,7 @@ import { loadConfig } from '../lib/config.js';
 
 const M = 60_000, H = 60 * M;
 const now = Date.UTC(2026, 11, 2, 14);
-const rules = { minCalls: 6, clearCalls: 8, cooldownHours: 12, tightenCooldownHours: 24, longWindowDays: 6, longWindowHours: 48, minWindowDays: 1, confirmChecks: 2, errorChecks: 3 };
+const rules = { minCalls: 6, clearCalls: 8, cooldownHours: 12, tightenCooldownHours: 24, lowReminderHours: 24, checkMinutes: 60, fastCheckMinutes: 10, fastAfterChangeMinutes: 60, longWindowDays: 6, longWindowHours: 48, minWindowDays: 1, confirmChecks: 2, errorChecks: 3 };
 const biz = {
   key: 'fe', name: 'Fig & Eagle', timezone: 'America/New_York', locationId: 'LOC',
   settingsUrl: 'https://x/{locationId}/{calendarId}', calendars: [{ id: 'A', name: 'Call (A)' }, { id: 'B', name: 'Call (B)' }],
@@ -29,7 +29,7 @@ test('checkBusiness posts once per run, then saves every calendar', async () => 
   assert.match(posts[0].blocks[1].text.text, /Call \(A\)\* is running low: 2 open calls left in its 3-day window/);
   assert.equal(posts[0].blocks[1].accessory.url, 'https://x/LOC/A');
   assert.equal(saved.length, 2);
-  assert.equal(res[1].error, 'GHL 404');
+  assert.equal(res.checked[1].error, 'GHL 404');
 });
 test('nothing is saved when Slack fails, so the alert is retried', async () => {
   const saved = [];
@@ -67,4 +67,23 @@ test('mapLimit keeps order and never runs more than the limit at once', async ()
   });
   assert.deepEqual(out, [2, 4, 6, 8, 10, 12, 14]);
   assert.equal(peak, 3);
+});
+
+test('isDue: hourly normally, every 10 minutes while low or for an hour after the window grows', async () => {
+  const { isDue } = await import('../lib/run.js');
+  const at = (min) => new Date(now - min * M);
+  assert.equal(isDue(null, now, rules), true);
+  assert.equal(isDue({ status: 'ok', checked_at: at(10) }, now, rules), false);
+  assert.equal(isDue({ status: 'ok', checked_at: at(59.5) }, now, rules), true);
+  assert.equal(isDue({ status: 'low', checked_at: at(10) }, now, rules), true);
+  assert.equal(isDue({ status: 'ok', pending_status: 'low', checked_at: at(10) }, now, rules), true);
+  assert.equal(isDue({ status: 'ok', fast_until: new Date(now + 5 * M), checked_at: at(10) }, now, rules), true);
+  assert.equal(isDue({ status: 'ok', fast_until: new Date(now - 5 * M), checked_at: at(10) }, now, rules), false);
+});
+test('checkBusiness skips calendars that are not due unless all is set', async () => {
+  const rows = new Map([['A', { status: 'ok', checked_at: new Date(now - 10 * M) }]]);
+  const base = { now, ghl, loadRows: async () => rows, saveRow: async () => {}, post: async () => {} };
+  const res = await checkBusiness(biz, rules, base);
+  assert.deepEqual(res.skipped, ['Call (A)']);
+  assert.equal((await checkBusiness(biz, rules, { ...base, all: true })).skipped.length, 0);
 });

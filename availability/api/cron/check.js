@@ -1,4 +1,5 @@
-// Hourly (vercel.json). Manual run: GET /api/cron/check with header Authorization: Bearer $CRON_SECRET
+// Every 10 minutes (vercel.json); each calendar decides if it's due (see isDue in lib/run.js).
+// Manual run: GET /api/cron/check with header Authorization: Bearer $CRON_SECRET. Add ?all=1 to check every calendar now.
 import { loadConfig } from '../../lib/config.js';
 import { ghlClient } from '../../lib/ghl.js';
 import { loadRows, saveRow } from '../../lib/db.js';
@@ -11,12 +12,14 @@ export async function GET(request) {
   }
   const config = loadConfig();
   const now = Date.now();
+  const all = new URL(request.url).searchParams.get('all') === '1';
   const out = {};
   let failed = false;
   for (const biz of config.businesses) {
     try {
       out[biz.key] = await checkBusiness(biz, config.rules, {
         now,
+        all,
         ghl: ghlClient(process.env[biz.tokenEnv]),
         loadRows,
         saveRow,

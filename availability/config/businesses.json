@@ -8,7 +8,11 @@
     "confirmChecks": 2,
     "errorChecks": 3,
     "cooldownHours": 12,
-    "tightenCooldownHours": 24
+    "tightenCooldownHours": 24,
+    "lowReminderHours": 24,
+    "checkMinutes": 60,
+    "fastCheckMinutes": 10,
+    "fastAfterChangeMinutes": 60
   },
   "businesses": [
     {
