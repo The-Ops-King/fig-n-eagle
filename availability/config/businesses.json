@@ -1,0 +1,27 @@
+{
+  "rules": {
+    "minCalls": 6,
+    "longWindowDays": 6,
+    "longWindowHours": 48,
+    "minWindowDays": 3,
+    "confirmChecks": 2,
+    "errorChecks": 3
+  },
+  "businesses": [
+    {
+      "key": "fig-n-eagle",
+      "name": "Fig & Eagle",
+      "timezone": "America/New_York",
+      "locationId": "TFjAchoN7yuxbz4BUdqd",
+      "tokenEnv": "GHL_PIT_FIG_N_EAGLE",
+      "webhookEnv": "SLACK_WEBHOOK_URL",
+      "settingsUrl": "https://app.gohighlevel.com/v2/location/{locationId}/settings/calendars",
+      "calendars": [
+        { "id": "5m2NwdvyFM26w0ITtZYI", "name": "Family Clarity Call (A)" },
+        { "id": "jBChHJVd25NLx7SAsVop", "name": "Family Clarity Call (B)" },
+        { "id": "31zwhMn36E3TBYZz1sFZ", "name": "Family Clarity Call (C)" },
+        { "id": "sgO2lSVtmqBnKeNhqFWi", "name": "Family Clarity Call (S)" }
+      ]
+    }
+  ]
+}

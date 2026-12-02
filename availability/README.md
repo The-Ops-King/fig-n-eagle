@@ -1,0 +1,55 @@
+# Availability alerts
+
+Checks each watched GHL calendar every hour and posts to Slack when its booking availability changes status.
+
+## What it posts
+
+| Status | When | Message |
+|---|---|---|
+| Running low | Fewer than `minCalls` (6) open calls in the calendar's date range | Suggests opening one more day. If the range is already 6+ days, says it needs more closer hours instead. |
+| Room to tighten | A range at least one day shorter would still have 6+ open calls | Suggests the shortest range (never below `minWindowDays`, 3) that still has 6. |
+| Back in range | A calendar leaves one of the two states above | One line. |
+| Long range | The range has been 6 or 7+ days for more than 48 hours | Once per stretch. Dropping below 6 days resets the clock. |
+| Can't read | GHL errors on the same calendar 3 checks in a row | Once, plus one line when it clears. |
+
+A status change has to hold for 2 checks in a row (2 hours) before it posts, so a calendar sitting right at the threshold doesn't post every hour. The very first check reports anything that isn't in range. All alerts from one run go in one Slack message, and each has an "Open calendar" button.
+
+### What "open call" means
+For each team member on the calendar, the app asks GHL for that person's bookable start times inside the date range (`/calendars/{id}/free-slots?userId=`). GHL already applies working hours, existing appointments, blocked time, minimum notice and the date range. It then counts how many calls of the calendar's length that person could actually take without overlap, and adds everyone up. So 4 closers free at 10 AM count as 4, and a free hour of 15-minute start times counts as 1 call, not 4.
+
+The "date range" is the calendar's `allowBookingFor` (GHL: Availability → Date range). GHL treats it as a rolling window from now, and so does this app.
+
+## Files
+```
+api/cron/check.js     hourly entry point (vercel.json)
+lib/capacity.js       slot math (pure)
+lib/rules.js          status changes, long-range clock, error handling (pure)
+lib/slack.js          message text and webhook post
+lib/run.js            one check of one business
+lib/ghl.js            read-only GHL client
+lib/db.js             Postgres state, table created on first use (db/schema.sql)
+config/businesses.json  calendars, thresholds, links
+scripts/preview.js    read-only dry run against live GHL
+```
+
+## Setup
+1. **Vercel**: new project from this repo, **Root Directory = `availability`**.
+2. **Database**: Vercel → Storage → connect the existing Neon store (the one Hot Swap uses) to this project. It sets `DATABASE_URL`. The table `availability_calendars` is created on first run.
+3. **GHL token**: Fig & Eagle sub-account → Settings → Private Integrations → new token with `calendars.readonly` only. Set it as `GHL_PIT_FIG_N_EAGLE`.
+4. **Slack webhook**: api.slack.com/apps → Create New App → From scratch → Incoming Webhooks → on → Add New Webhook to Workspace → pick the channel. Set the URL as `SLACK_WEBHOOK_URL`.
+5. **`CRON_SECRET`**: any long random string.
+6. Deploy. Test with `curl -H "Authorization: Bearer $CRON_SECRET" https://<deployment>/api/cron/check` (returns each calendar's status as JSON).
+
+Hourly crons need Vercel Pro (Hobby runs crons once a day).
+
+## Changing things
+- **Thresholds**: `rules` in `config/businesses.json`.
+- **Another channel**: make a new webhook for it and replace `SLACK_WEBHOOK_URL`. A business can use its own channel by pointing its `webhookEnv` at a different variable.
+- **Another business** (e.g. Sovereign Man): add an entry to `businesses` with its location ID, its own `tokenEnv`, and its calendars, then add that token to Vercel.
+- **Button link**: `settingsUrl` per business. GHL opens a calendar's editor without changing the URL, so the button goes to the calendars list.
+
+## Dry run
+`GHL_PIT_FIG_N_EAGLE=pit-... node scripts/preview.js` prints each calendar's status, open calls per day and suggestion. It posts nothing and saves nothing.
+
+## Tests
+`npm test`

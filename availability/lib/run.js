@@ -1,0 +1,45 @@
+// One check of every configured business: read GHL, update state, post what changed.
+import { windowDays, durationMs, evaluate } from './capacity.js';
+import { step } from './rules.js';
+import { eventText, buildMessage, settingsLink } from './slack.js';
+
+// Reading for one calendar: { window, calls, callsShorter, status, suggestDays, byDay } or { error }.
+export async function readCalendar(ghl, calId, { now, rules, timezone }) {
+  try {
+    const cal = await ghl.calendar(calId);
+    const window = windowDays(cal);
+    if (window === null) return { error: 'This calendar has no date range set, so there is no window to check.' };
+    const members = (cal.teamMembers || []).filter((m) => m.selected !== false && m.userId);
+    if (!members.length) return { error: 'No team members are assigned to this calendar.' };
+    const end = now + window * 86_400_000;
+    const memberSlots = await Promise.all(members.map((m) => ghl.freeSlots(calId, m.userId, now, end, timezone)));
+    return { window, ...evaluate({ memberSlots, durMs: durationMs(cal), now, window, rules }) };
+  } catch (e) {
+    return { error: e.message };
+  }
+}
+
+// deps: { ghl, loadRows, saveRow, post, now }
+export async function checkBusiness(biz, rules, deps) {
+  const { now } = deps;
+  const prevRows = await deps.loadRows(biz.key);
+  const results = await Promise.all(biz.calendars.map(async (cal) => {
+    const reading = await readCalendar(deps.ghl, cal.id, { now, rules, timezone: biz.timezone });
+    const { row, events } = step(prevRows.get(cal.id) || null, reading, now, rules);
+    return { cal, reading, row, events };
+  }));
+
+  const items = results.flatMap(({ cal, reading, events }) => events.map((ev) => ({
+    text: eventText(ev, cal, reading, { rules, timezone: biz.timezone, now }),
+    url: ev.type === 'error_cleared' ? null : settingsLink(biz, cal.id),
+  })));
+
+  // Post first, then save. If Slack fails, nothing is saved and the next check tries again.
+  if (items.length) await deps.post(buildMessage(biz.name, items));
+  for (const { cal, row } of results) await deps.saveRow(cal.id, biz.key, row);
+
+  return results.map(({ cal, reading, row, events }) => ({
+    calendar: cal.name, status: row.status, pending: row.pending_status, window: reading.window ?? null,
+    calls: reading.calls ?? null, error: reading.error ?? null, posted: events.map((e) => e.to || e.type),
+  }));
+}
