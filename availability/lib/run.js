@@ -3,6 +3,17 @@ import { windowDays, durationMs, evaluate } from './capacity.js';
 import { step } from './rules.js';
 import { eventText, buildMessage, settingsLink } from './slack.js';
 
+// GHL rate-limits bursts per location (and the token is shared with Hot Swap), so keep requests few at a time.
+const MEMBER_CONCURRENCY = 3;
+
+export async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const worker = async () => { while (next < items.length) { const i = next++; out[i] = await fn(items[i], i); } };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
 // Reading for one calendar: { window, calls, callsShorter, status, suggestDays, byDay } or { error }.
 export async function readCalendar(ghl, calId, { now, rules, timezone }) {
   try {
@@ -12,7 +23,7 @@ export async function readCalendar(ghl, calId, { now, rules, timezone }) {
     const members = (cal.teamMembers || []).filter((m) => m.selected !== false && m.userId);
     if (!members.length) return { error: 'No team members are assigned to this calendar.' };
     const end = now + window * 86_400_000;
-    const memberSlots = await Promise.all(members.map((m) => ghl.freeSlots(calId, m.userId, now, end, timezone)));
+    const memberSlots = await mapLimit(members, MEMBER_CONCURRENCY, (m) => ghl.freeSlots(calId, m.userId, now, end, timezone));
     return { window, ...evaluate({ memberSlots, durMs: durationMs(cal), now, window, rules }) };
   } catch (e) {
     return { error: e.message };
@@ -23,11 +34,12 @@ export async function readCalendar(ghl, calId, { now, rules, timezone }) {
 export async function checkBusiness(biz, rules, deps) {
   const { now } = deps;
   const prevRows = await deps.loadRows(biz.key);
-  const results = await Promise.all(biz.calendars.map(async (cal) => {
+  const results = [];
+  for (const cal of biz.calendars) { // one calendar at a time, see MEMBER_CONCURRENCY
     const reading = await readCalendar(deps.ghl, cal.id, { now, rules, timezone: biz.timezone });
     const { row, events } = step(prevRows.get(cal.id) || null, reading, now, rules);
-    return { cal, reading, row, events };
-  }));
+    results.push({ cal, reading, row, events });
+  }
 
   const items = results.flatMap(({ cal, reading, events }) => events.map((ev) => ({
     text: eventText(ev, cal, reading, { rules, timezone: biz.timezone, now }),
