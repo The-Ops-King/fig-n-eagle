@@ -1,0 +1,15 @@
+{
+  "name": "availability-alerts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Hourly check of GHL booking availability per calendar; posts status changes to Slack.",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "preview": "node scripts/preview.js"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "1.2.0"
+  }
+}
