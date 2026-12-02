@@ -1,11 +1,14 @@
 {
   "rules": {
     "minCalls": 6,
+    "clearCalls": 8,
     "longWindowDays": 6,
     "longWindowHours": 48,
     "minWindowDays": 3,
     "confirmChecks": 2,
-    "errorChecks": 3
+    "errorChecks": 3,
+    "cooldownHours": 12,
+    "tightenCooldownHours": 24
   },
   "businesses": [
     {

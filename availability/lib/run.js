@@ -15,7 +15,7 @@ export async function mapLimit(items, limit, fn) {
 }
 
 // Reading for one calendar: { window, calls, callsShorter, status, suggestDays, byDay } or { error }.
-export async function readCalendar(ghl, calId, { now, rules, timezone }) {
+export async function readCalendar(ghl, calId, { now, rules, timezone, wasLow = false }) {
   try {
     const cal = await ghl.calendar(calId);
     const window = windowDays(cal);
@@ -24,7 +24,7 @@ export async function readCalendar(ghl, calId, { now, rules, timezone }) {
     if (!members.length) return { error: 'No team members are assigned to this calendar.' };
     const end = now + window * 86_400_000;
     const memberSlots = await mapLimit(members, MEMBER_CONCURRENCY, (m) => ghl.freeSlots(calId, m.userId, now, end, timezone));
-    return { window, ...evaluate({ memberSlots, durMs: durationMs(cal), now, window, rules }) };
+    return { window, ...evaluate({ memberSlots, durMs: durationMs(cal), now, window, rules, wasLow }) };
   } catch (e) {
     return { error: e.message };
   }
@@ -36,8 +36,9 @@ export async function checkBusiness(biz, rules, deps) {
   const prevRows = await deps.loadRows(biz.key);
   const results = [];
   for (const cal of biz.calendars) { // one calendar at a time, see MEMBER_CONCURRENCY
-    const reading = await readCalendar(deps.ghl, cal.id, { now, rules, timezone: biz.timezone });
-    const { row, events } = step(prevRows.get(cal.id) || null, reading, now, rules);
+    const prev = prevRows.get(cal.id) || null;
+    const reading = await readCalendar(deps.ghl, cal.id, { now, rules, timezone: biz.timezone, wasLow: prev?.status === 'low' });
+    const { row, events } = step(prev, reading, now, rules);
     results.push({ cal, reading, row, events });
   }
 

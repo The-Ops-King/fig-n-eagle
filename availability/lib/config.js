@@ -8,9 +8,10 @@ export function loadConfig() {
   const cfg = JSON.parse(readFileSync(file, 'utf8'));
   const need = (cond, msg) => { if (!cond) throw new Error(`config/businesses.json: ${msg}`); };
   const r = cfg.rules || {};
-  for (const k of ['minCalls', 'longWindowDays', 'longWindowHours', 'minWindowDays', 'confirmChecks', 'errorChecks']) {
+  for (const k of ['minCalls', 'clearCalls', 'longWindowDays', 'longWindowHours', 'minWindowDays', 'confirmChecks', 'errorChecks', 'cooldownHours', 'tightenCooldownHours']) {
     need(Number.isFinite(r[k]) && r[k] > 0, `rules.${k} must be a positive number`);
   }
+  need(r.clearCalls >= r.minCalls, 'rules.clearCalls must be at least rules.minCalls');
   need(Array.isArray(cfg.businesses) && cfg.businesses.length, 'businesses required');
   const ids = new Set();
   for (const b of cfg.businesses) {

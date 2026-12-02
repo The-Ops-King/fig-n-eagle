@@ -6,7 +6,7 @@ import { loadConfig } from '../lib/config.js';
 
 const M = 60_000, H = 60 * M;
 const now = Date.UTC(2026, 11, 2, 14);
-const rules = { minCalls: 6, longWindowDays: 6, longWindowHours: 48, minWindowDays: 1, confirmChecks: 2, errorChecks: 3 };
+const rules = { minCalls: 6, clearCalls: 8, cooldownHours: 12, tightenCooldownHours: 24, longWindowDays: 6, longWindowHours: 48, minWindowDays: 1, confirmChecks: 2, errorChecks: 3 };
 const biz = {
   key: 'fe', name: 'Fig & Eagle', timezone: 'America/New_York', locationId: 'LOC',
   settingsUrl: 'https://x/{locationId}/{calendarId}', calendars: [{ id: 'A', name: 'Call (A)' }, { id: 'B', name: 'Call (B)' }],

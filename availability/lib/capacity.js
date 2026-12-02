@@ -40,23 +40,25 @@ export function callsByDay(memberSlots, durMs, now, maxDays) {
   return out;
 }
 
-// Status of one calendar right now.
-//   low:    fewer than minCalls open calls in the whole window
-//   shrink: a window at least one day shorter would still have minCalls
+// Status of one calendar right now. Two thresholds keep a calendar from flip-flopping:
+//   low:    fewer than minCalls (6) open calls in the window. Once low, it stays low until it
+//           reaches clearCalls (8), so 6 or 7 calls right after a low alert is still low.
+//   shrink: a window at least one day shorter (never below minWindowDays) would still have
+//           clearCalls (8), so shrinking can't drop it straight back to low.
 //   ok:     neither
-export function evaluate({ memberSlots, durMs, now, window, rules }) {
+export function evaluate({ memberSlots, durMs, now, window, rules, wasLow = false }) {
   const byDay = callsByDay(memberSlots, durMs, now, window);
   const calls = byDay[byDay.length - 1] ?? 0;
   const shorter = window - 1;
   const callsShorter = shorter >= rules.minWindowDays ? byDay[Math.ceil(shorter) - 1] : null;
   let status = 'ok';
   let suggestDays = null;
-  if (calls < rules.minCalls) {
+  if (calls < rules.minCalls || (wasLow && calls < rules.clearCalls)) {
     status = 'low';
     suggestDays = Math.floor(window) + 1;
-  } else if (callsShorter !== null && callsShorter >= rules.minCalls) {
+  } else if (callsShorter !== null && callsShorter >= rules.clearCalls) {
     status = 'shrink';
-    suggestDays = byDay.findIndex((n, i) => i + 1 >= rules.minWindowDays && n >= rules.minCalls) + 1;
+    suggestDays = byDay.findIndex((n, i) => i + 1 >= rules.minWindowDays && n >= rules.clearCalls) + 1;
   }
   return { status, calls, callsShorter, suggestDays, byDay };
 }

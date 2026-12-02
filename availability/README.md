@@ -6,13 +6,20 @@ Checks each watched GHL calendar every hour and posts to Slack when its booking 
 
 | Status | When | Message |
 |---|---|---|
-| Running low | Fewer than `minCalls` (6) open calls in the calendar's date range | Suggests opening one more day. If the range is already 6+ days, says it needs more closer hours instead. |
-| Room to tighten | A range at least one day shorter would still have 6+ open calls | Suggests the shortest range (never below `minWindowDays`, 3) that still has 6. |
+| Running low | Fewer than `minCalls` (6) open calls in the calendar's date range. Once low, it stays low until it reaches `clearCalls` (8) | Suggests opening one more day. If the range is already 6+ days, says it needs more closer hours instead. If the range is made longer and it's still low, posts again right away. |
+| Room to tighten | A range at least one day shorter would still have `clearCalls` (8) open calls | Suggests the shortest range (never below `minWindowDays`, 3) that still has 8. |
 | Back in range | A calendar leaves one of the two states above | One line. |
 | Long range | The range has been 6 or 7+ days for more than 48 hours | Once per stretch. Dropping below 6 days resets the clock. |
 | Can't read | GHL errors on the same calendar 3 checks in a row | Once, plus one line when it clears. |
 
 A status change has to hold for 2 checks in a row (2 hours) before it posts, so a calendar sitting right at the threshold doesn't post every hour. The very first check reports anything that isn't in range. All alerts from one run go in one Slack message, and each has an "Open calendar" button.
+
+### Posting limits (per calendar)
+- **Running low** is never held back.
+- **Room to tighten** and **Long range** post at most once every `tightenCooldownHours` (24).
+- **Room to tighten**, **Long range** and **Back in range** never post within `cooldownHours` (12) of that calendar's last post.
+- A held alert isn't dropped. It posts on the first check after the limit passes, if it's still true.
+- **Can't read** isn't limited; it already posts once per outage.
 
 ### What "open call" means
 For each team member on the calendar, the app asks GHL for that person's bookable start times inside the date range (`/calendars/{id}/free-slots?userId=`). GHL already applies working hours, existing appointments, blocked time, minimum notice and the date range. It then counts how many calls of the calendar's length that person could actually take without overlap, and adds everyone up. So 4 closers free at 10 AM count as 4, and a free hour of 15-minute start times counts as 1 call, not 4.
@@ -23,7 +30,7 @@ The "date range" is the calendar's `allowBookingFor` (GHL: Availability → Date
 ```
 api/cron/check.js     hourly entry point (vercel.json)
 lib/capacity.js       slot math (pure)
-lib/rules.js          status changes, long-range clock, error handling (pure)
+lib/rules.js          status changes, posting limits, long-range clock, errors (pure)
 lib/slack.js          message text and webhook post
 lib/run.js            one check of one business
 lib/ghl.js            read-only GHL client

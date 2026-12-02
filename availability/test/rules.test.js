@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { step } from '../lib/rules.js';
 
 const H = 3_600_000;
-const rules = { minCalls: 6, longWindowDays: 6, longWindowHours: 48, minWindowDays: 1, confirmChecks: 2, errorChecks: 3 };
+const rules = { minCalls: 6, clearCalls: 8, cooldownHours: 12, tightenCooldownHours: 24, longWindowDays: 6, longWindowHours: 48, minWindowDays: 1, confirmChecks: 2, errorChecks: 3 };
 const t0 = Date.UTC(2026, 11, 2, 15);
 const ok = (window = 3) => ({ status: 'ok', window, calls: 8, callsShorter: 4 });
 const low = (window = 3) => ({ status: 'low', window, calls: 3, callsShorter: 2 });
@@ -21,8 +21,8 @@ test('a change posts only after it holds for 2 checks in a row', () => {
   assert.equal(r.row.status, 'ok');
   r = step(r.row, low(), t0 + 2 * H, rules);
   assert.deepEqual(r.events, [{ type: 'status', from: 'ok', to: 'low' }]);
-  r = step(r.row, ok(), t0 + 3 * H, rules);
-  r = step(r.row, ok(), t0 + 4 * H, rules);
+  r = step(r.row, ok(), t0 + 14 * H, rules);
+  r = step(r.row, ok(), t0 + 15 * H, rules);
   assert.deepEqual(r.events, [{ type: 'status', from: 'low', to: 'ok' }]);
 });
 test('a one-hour blip does not post', () => {
@@ -60,4 +60,63 @@ test('errors alert once after 3 checks, keep the last status, and report when th
   assert.equal(r.row.status, 'low');
   assert.equal(step(r.row, { error: 'GHL 401' }, t0, rules).events.length, 0);
   assert.deepEqual(step(r.row, low(), t0, rules).events, [{ type: 'error_cleared' }]);
+});
+
+const shrink = (window = 7) => ({ status: 'shrink', window, calls: 40, callsShorter: 30 });
+
+test('back in range waits 12 hours after the last post, then posts if still true', () => {
+  let r = step(null, low(), t0, rules);
+  r = step(r.row, ok(), t0 + H, rules);
+  r = step(r.row, ok(), t0 + 2 * H, rules);
+  assert.equal(r.events.length, 0);
+  assert.equal(r.row.status, 'low');
+  assert.equal(r.row.pending_status, 'ok');
+  r = step(r.row, ok(), t0 + 11 * H, rules);
+  assert.equal(r.events.length, 0);
+  r = step(r.row, ok(), t0 + 12 * H, rules);
+  assert.deepEqual(r.events, [{ type: 'status', from: 'low', to: 'ok' }]);
+});
+test('room to tighten posts at most once a day', () => {
+  let r = step(null, shrink(), t0, rules);
+  assert.equal(r.events[0].to, 'shrink');
+  r = step(r.row, ok(7), t0 + 13 * H, rules);
+  r = step(r.row, ok(7), t0 + 14 * H, rules);
+  assert.equal(r.events[0].to, 'ok');
+  r = step(r.row, shrink(), t0 + 15 * H, rules);
+  r = step(r.row, shrink(), t0 + 16 * H, rules);
+  assert.equal(r.events.length, 0, 'within 24h of the last tighten post');
+  r = step(r.row, shrink(), t0 + 25 * H, rules);
+  assert.equal(r.events.length, 0, 'within 12h of the back-in-range post');
+  r = step(r.row, shrink(), t0 + 26 * H, rules);
+  assert.deepEqual(r.events, [{ type: 'status', from: 'ok', to: 'shrink' }]);
+});
+test('running low is never held back, even right after another post', () => {
+  let r = step(null, shrink(3), t0, rules);
+  r = step(r.row, low(3), t0 + H, rules);
+  r = step(r.row, low(3), t0 + 2 * H, rules);
+  assert.deepEqual(r.events, [{ type: 'status', from: 'shrink', to: 'low' }]);
+  assert.equal(r.row.low_window, 3);
+});
+test('still low after the window grows posts again right away, same window does not', () => {
+  let r = step(null, low(3), t0, rules);
+  r = step(r.row, low(3), t0 + H, rules);
+  assert.equal(r.events.length, 0);
+  r = step(r.row, low(4), t0 + 2 * H, rules);
+  assert.deepEqual(r.events, [{ type: 'status', from: 'low', to: 'low' }]);
+  assert.equal(r.row.low_window, 4);
+  r = step(r.row, low(4), t0 + 3 * H, rules);
+  assert.equal(r.events.length, 0);
+  r = step(r.row, low(5), t0 + 4 * H, rules);
+  assert.equal(r.events.length, 1);
+});
+test('long window alert waits for the once-a-day tighten limit', () => {
+  let r = step(null, shrink(7), t0, rules);
+  r = step(r.row, shrink(7), t0 + 24 * H, rules);
+  r = step(r.row, ok(7), t0 + 40 * H, rules);
+  r = step(r.row, ok(7), t0 + 41 * H, rules); // back in range posts at 41h
+  r = step(r.row, ok(7), t0 + 48 * H, rules);
+  assert.equal(r.events.length, 0, 'within 12h of the last post');
+  assert.equal(r.row.long_alerted, false);
+  r = step(r.row, ok(7), t0 + 53 * H, rules);
+  assert.equal(r.events[0].type, 'long');
 });
