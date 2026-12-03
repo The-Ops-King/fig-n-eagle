@@ -13,12 +13,16 @@ export function verifySlackSignature({ rawBody, timestamp, signature, secret, no
 // Workspace member list per bot token, kept 5 min across requests on a warm instance.
 const usersCache = new Map();
 
+const FORM_METHODS = new Set(['users.info', 'users.list', 'users.lookupByEmail', 'chat.scheduledMessages.list']);
+
 export function slackClient({ token = process.env.SLACK_BOT_TOKEN, fetchImpl = fetch } = {}) {
   if (!token) throw new Error('Missing env SLACK_BOT_TOKEN');
   const emailCache = new Map();
 
-  // form: send as application/x-www-form-urlencoded (read methods like users.list).
-  async function api(method, body, { form = false } = {}) {
+  // Slack only reads JSON bodies on write methods. Read methods get their arguments
+  // form-encoded; sent as JSON they are silently ignored (users.info then answers
+  // user_not_found, users.lookupByEmail users_not_found).
+  async function api(method, body, { form = FORM_METHODS.has(method) } = {}) {
     for (let attempt = 0; ; attempt++) {
       const res = await fetchImpl(`https://slack.com/api/${method}`, {
         method: 'POST',
@@ -83,7 +87,7 @@ export function slackClient({ token = process.env.SLACK_BOT_TOKEN, fetchImpl = f
       const users = [];
       let cursor = '';
       do {
-        const r = await api('users.list', { limit: '200', ...(cursor ? { cursor } : {}) }, { form: true });
+        const r = await api('users.list', { limit: '200', ...(cursor ? { cursor } : {}) });
         users.push(...(r.members || []));
         cursor = r.response_metadata?.next_cursor || '';
       } while (cursor);

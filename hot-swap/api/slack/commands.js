@@ -40,6 +40,8 @@ const HELP = [
   '_Schedule: tomorrow\'s plan posts at 6 PM ET, today\'s roster at 7 AM ET. On-call hours appear on your GHL and Google calendar as "(Name) Hot Swap On-Call"._',
 ].join('\n');
 
+const inPool = (ctx, u) => ctx.team.people.some((p) => p.slackUserId === u.id);
+
 // Time words in "/hotswap assign" text, removed before matching the name.
 const HOUR_WORD = /\b\d{1,2}(?::00)?\s*(?:am|pm)?\b/gi;
 
@@ -151,7 +153,7 @@ export async function POST(request) {
     waitUntil(context(base).then(async (ctx) => {
       if (ctx.team.manager.slackUserId !== user) return followUp(responseUrl, `Only ${ctx.team.manager.name} can assign hours.`);
       if (hour == null) return followUp(responseUrl, usage);
-      const who = await resolveUser(text, base.slack, usage, [/\btomorrow\b/gi, HOUR_WORD]);
+      const who = await resolveUser(text, base.slack, usage, { strip: [/\btomorrow\b/gi, HOUR_WORD], prefer: (u) => inPool(ctx, u) });
       if (!who.id) return followUp(responseUrl, who.message);
       const target = who.id;
       const today = dateKey(Date.now(), base.cfg.timezone);
@@ -168,7 +170,10 @@ export async function POST(request) {
       if (sub === 'pool') return followUp(responseUrl, svc.describePool(ctx.team));
       if (ctx.team.manager.slackUserId !== user) return followUp(responseUrl, `Only ${ctx.team.manager.name} can change the pool.`);
       // Escaped <@U123> when Slack sends one, otherwise the plain @name is matched to a Slack user.
-      const who = await resolveUser(text, base.slack, `Usage: \`/hotswap ${sub} @name\``);
+      const who = await resolveUser(text, base.slack, `Usage: \`/hotswap ${sub} @name\``, {
+        // remove: someone in the pool. add: someone not in it who has a GHL user.
+        prefer: sub === 'remove' ? (u) => inPool(ctx, u) : async (u) => !inPool(ctx, u) && !!(await base.ghl.userByEmail(u.profile?.email)),
+      });
       if (!who.id) return followUp(responseUrl, who.message);
       const target = who.id;
       const r = sub === 'add'

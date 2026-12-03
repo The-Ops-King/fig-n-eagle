@@ -43,6 +43,12 @@ test('resolveUser prefers an escaped mention and skips the user lookup', async (
 test('resolveUser falls back to the plain @name and explains failures', async () => {
   assert.deepEqual(await resolveUser('remove @khaled', slack, 'usage'), { id: 'U1' });
   assert.equal((await resolveUser('remove', slack, 'usage')).message, 'usage');
-  assert.match((await resolveUser('remove @sam', slack, 'usage')).message, /More than one person matches "@sam": Sam Adams, Sam Brown/);
+  assert.match((await resolveUser('remove @sam', slack, 'usage')).message, /More than one person matches "@sam": @sam.a \(Sam Adams\), @sam.b \(Sam Brown\)/);
   assert.match((await resolveUser('remove @zed', slack, 'usage')).message, /No one in Slack matches "@zed"/);
+});
+
+test('resolveUser narrows an ambiguous name with prefer()', async () => {
+  assert.deepEqual(await resolveUser('add @sam', slack, 'usage', { prefer: async (u) => u.id === 'U4' }), { id: 'U4' });
+  assert.match((await resolveUser('add @sam', slack, 'usage', { prefer: () => true })).message, /More than one person/);
+  assert.match((await resolveUser('add @sam', slack, 'usage', { prefer: () => false })).message, /More than one person/);
 });
