@@ -31,15 +31,16 @@ const firstWords = (u) => {
 const describe = (u) => u.real_name || u.profile?.real_name || u.profile?.display_name || u.name;
 
 // Match a typed name against Slack users. Exact name first (handle, display
-// name or full name), then first name. Returns { id } or { error }.
+// name or full name), then first name. Returns { id }, { error: 'none' | 'not_found' }
+// or { error: 'ambiguous', candidates }.
 export function matchUser(users, typed) {
   const q = norm(typed);
   if (!q) return { error: 'none' };
   const people = users.filter((u) => !u.deleted && !u.is_bot && u.id !== 'USLACKBOT');
   const pick = (hits) => {
-    const ids = [...new Set(hits.map((u) => u.id))];
-    if (ids.length === 1) return { id: ids[0] };
-    if (ids.length > 1) return { error: 'ambiguous', names: hits.filter((u, i) => hits.findIndex((x) => x.id === u.id) === i).map(describe) };
+    const unique = hits.filter((u, i) => hits.findIndex((x) => x.id === u.id) === i);
+    if (unique.length === 1) return { id: unique[0].id };
+    if (unique.length > 1) return { error: 'ambiguous', candidates: unique, names: unique.map(describe) };
     return null;
   };
   return pick(people.filter((u) => labels(u).includes(q)))
@@ -48,13 +49,23 @@ export function matchUser(users, typed) {
 }
 
 // Returns { id } or { message } explaining what went wrong.
-export async function resolveUser(text, slack, usage, strip = []) {
+// `prefer(user)` (optional, may be async) narrows an ambiguous name to the people
+// who make sense for the command, e.g. pool members or people with a GHL user.
+export async function resolveUser(text, slack, usage, { strip = [], prefer } = {}) {
   const escaped = text.match(ESCAPED)?.[1];
   if (escaped) return { id: escaped };
   const typed = typedName(text, strip);
   if (!typed) return { message: usage };
   const r = matchUser(await slack.listUsers(), typed);
   if (r.id) return r;
-  if (r.error === 'ambiguous') return { message: `More than one person matches "@${typed}": ${r.names.join(', ')}. Use their full name or Slack handle.` };
+  if (r.error === 'ambiguous') {
+    if (prefer) {
+      const keep = [];
+      for (const u of r.candidates) if (await prefer(u)) keep.push(u);
+      if (keep.length === 1) return { id: keep[0].id };
+    }
+    const options = r.candidates.map((u) => `@${u.name} (${describe(u)})`).join(', ');
+    return { message: `More than one person matches "@${typed}": ${options}. Type their handle, or pick them from the @ menu.` };
+  }
   return { message: `No one in Slack matches "@${typed}". ${usage}` };
 }
