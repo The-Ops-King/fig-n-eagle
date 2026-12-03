@@ -21,3 +21,4 @@ ALTER TABLE availability_calendars ADD COLUMN IF NOT EXISTS last_tighten_at time
 ALTER TABLE availability_calendars ADD COLUMN IF NOT EXISTS low_window      numeric;     -- window (days) when the last low alert posted
 ALTER TABLE availability_calendars ADD COLUMN IF NOT EXISTS fast_until      timestamptz; -- check every 10 min until then (set when the window is made longer)
 ALTER TABLE availability_calendars ADD COLUMN IF NOT EXISTS last_low_at     timestamptz; -- last running-low post (for the daily reminder)
+ALTER TABLE availability_calendars ADD COLUMN IF NOT EXISTS status_window   numeric;     -- window (days) at the last status post; back in range posts only if it changed

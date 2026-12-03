@@ -21,9 +21,19 @@ test('a change posts only after it holds for 2 checks in a row', () => {
   assert.equal(r.row.status, 'ok');
   r = step(r.row, low(), t0 + 2 * H, rules);
   assert.deepEqual(r.events, [{ type: 'status', from: 'ok', to: 'low' }]);
-  r = step(r.row, ok(), t0 + 14 * H, rules);
-  r = step(r.row, ok(), t0 + 15 * H, rules);
+  r = step(r.row, ok(4), t0 + 14 * H, rules);
+  r = step(r.row, ok(4), t0 + 15 * H, rules);
   assert.deepEqual(r.events, [{ type: 'status', from: 'low', to: 'ok' }]);
+});
+test('back in range is silent when the window did not change (midnight refill, cancellations)', () => {
+  let r = step(null, low(3), t0, rules);
+  r = step(r.row, ok(3), t0 + H, rules);
+  r = step(r.row, ok(3), t0 + 2 * H, rules);
+  assert.equal(r.events.length, 0);
+  assert.equal(r.row.status, 'ok');
+  r = step(r.row, low(3), t0 + 20 * H, rules);
+  r = step(r.row, low(3), t0 + 21 * H, rules);
+  assert.deepEqual(r.events, [{ type: 'status', from: 'ok', to: 'low' }]);
 });
 test('a one-hour blip does not post', () => {
   let { row } = step(null, ok(), t0, rules);
@@ -66,21 +76,21 @@ const shrink = (window = 7) => ({ status: 'shrink', window, calls: 40, callsShor
 
 test('back in range waits 12 hours after the last post, then posts if still true', () => {
   let r = step(null, low(), t0, rules);
-  r = step(r.row, ok(), t0 + H, rules);
-  r = step(r.row, ok(), t0 + 2 * H, rules);
+  r = step(r.row, ok(4), t0 + H, rules);
+  r = step(r.row, ok(4), t0 + 2 * H, rules);
   assert.equal(r.events.length, 0);
   assert.equal(r.row.status, 'low');
   assert.equal(r.row.pending_status, 'ok');
-  r = step(r.row, ok(), t0 + 11 * H, rules);
+  r = step(r.row, ok(4), t0 + 11 * H, rules);
   assert.equal(r.events.length, 0);
-  r = step(r.row, ok(), t0 + 12 * H, rules);
+  r = step(r.row, ok(4), t0 + 12 * H, rules);
   assert.deepEqual(r.events, [{ type: 'status', from: 'low', to: 'ok' }]);
 });
 test('room to tighten posts at most once a day', () => {
   let r = step(null, shrink(), t0, rules);
   assert.equal(r.events[0].to, 'shrink');
-  r = step(r.row, ok(7), t0 + 13 * H, rules);
-  r = step(r.row, ok(7), t0 + 14 * H, rules);
+  r = step(r.row, ok(6), t0 + 13 * H, rules);
+  r = step(r.row, ok(6), t0 + 14 * H, rules);
   assert.equal(r.events[0].to, 'ok');
   r = step(r.row, shrink(), t0 + 15 * H, rules);
   r = step(r.row, shrink(), t0 + 16 * H, rules);
@@ -113,12 +123,12 @@ test('still low after the window grows posts again right away, same window does 
 test('long window alert waits for the once-a-day tighten limit', () => {
   let r = step(null, shrink(7), t0, rules);
   r = step(r.row, shrink(7), t0 + 24 * H, rules);
-  r = step(r.row, ok(7), t0 + 40 * H, rules);
-  r = step(r.row, ok(7), t0 + 41 * H, rules); // back in range posts at 41h
-  r = step(r.row, ok(7), t0 + 48 * H, rules);
+  r = step(r.row, ok(6), t0 + 40 * H, rules);
+  r = step(r.row, ok(6), t0 + 41 * H, rules); // window changed 7 -> 6, back in range posts at 41h
+  r = step(r.row, ok(6), t0 + 48 * H, rules);
   assert.equal(r.events.length, 0, 'within 12h of the last post');
   assert.equal(r.row.long_alerted, false);
-  r = step(r.row, ok(7), t0 + 53 * H, rules);
+  r = step(r.row, ok(6), t0 + 53 * H, rules);
   assert.equal(r.events[0].type, 'long');
 });
 

@@ -26,7 +26,7 @@ test('checkBusiness posts once per run, then saves every calendar', async () => 
     now, ghl, loadRows: async () => new Map(), saveRow: async (id, b, row) => saved.push([id, row]), post: async (p) => posts.push(p),
   });
   assert.equal(posts.length, 1);
-  assert.match(posts[0].blocks[1].text.text, /Call \(A\)\* is running low: 2 open calls left in its 3-day window/);
+  assert.equal(posts[0].blocks[1].text.text, '*RUNNING LOW:* Call (A)\nTime Slots Available: 2\nSuggested: Open to 4 days');
   assert.equal(posts[0].blocks[1].accessory.url, 'https://x/LOC/A');
   assert.equal(saved.length, 2);
   assert.equal(res.checked[1].error, 'GHL 404');
@@ -38,20 +38,21 @@ test('nothing is saved when Slack fails, so the alert is retried', async () => {
   }));
   assert.equal(saved.length, 0);
 });
-test('copy has no dashes and reads correctly for each case', () => {
+test('every alert reads as label, slots, suggestion', () => {
   const ctx = { rules, timezone: 'America/New_York', now };
-  const r = { window: 7, calls: 30, byDay: [4, 9, 14, 18, 22, 26, 30], suggestDays: 2 };
-  const texts = [
-    eventText({ type: 'status', to: 'shrink' }, { name: 'S' }, r, ctx),
-    eventText({ type: 'status', to: 'low' }, { name: 'S' }, { ...r, calls: 3 }, ctx),
-    eventText({ type: 'status', to: 'ok' }, { name: 'S' }, r, ctx),
-    eventText({ type: 'long', since: now - 50 * H }, { name: 'S' }, r, ctx),
-  ];
-  assert.match(texts[0], /and 9 of them are in the first 2 days\. The window could come down to 2 days/);
-  assert.match(texts[1], /needs more closer hours/);
-  assert.match(texts[3], /since Mon 11\/30 \(2 days\)/);
-  for (const t of texts) assert.doesNotMatch(t, /[—–]/);
-  assert.ok(buildMessage('FE', [{ text: texts[0] }]).text.length < 3000);
+  const r = { status: 'shrink', window: 7, calls: 30, byDay: [4, 9, 14, 18, 22, 26, 30], suggestDays: 3 };
+  const t = (ev, extra = {}) => eventText(ev, { name: 'S' }, { ...r, ...extra }, ctx);
+  assert.equal(t({ type: 'status', to: 'shrink' }), '*ROOM TO TIGHTEN:* S\nTime Slots Available: 30 in 7 days\nSuggested: Shorten to 3 days (still 14 slots)');
+  assert.equal(t({ type: 'status', to: 'low' }, { window: 3, calls: 5, suggestDays: 4 }), '*RUNNING LOW:* S\nTime Slots Available: 5\nSuggested: Open to 4 days');
+  assert.equal(t({ type: 'status', from: 'low', to: 'low', reason: 'extended' }, { window: 4, calls: 5, suggestDays: 5 }), '*STILL LOW AFTER CHANGE:* S\nTime Slots Available: 5\nWindow: 4 days\nSuggested: Open to 5 days');
+  assert.match(t({ type: 'status', from: 'low', to: 'low', reason: 'reminder' }, { window: 3, calls: 5, suggestDays: 4 }), /^\*STILL LOW \(REMINDER\):\* S\n/);
+  assert.match(t({ type: 'status', to: 'low' }, { calls: 3 }), /Window: 7 days\nSuggested: Add closer hours/);
+  assert.equal(t({ type: 'long', since: now - 50 * H }), '*WINDOW LONG:* S\nWindow: 7 days since Mon 11/30 (2 days)\nTime Slots Available: 30\nSuggested: Shorten to 3 days');
+  assert.match(t({ type: 'status', to: 'ok' }, { window: 3, calls: 18 }), /^\*BACK IN RANGE:\* S\nTime Slots Available: 18/);
+  assert.match(t({ type: 'error', checks: 3, message: 'GHL 401' }), /^\*CAN'T READ:\* S\n/);
+  for (const ev of [{ type: 'status', to: 'shrink' }, { type: 'status', to: 'low' }, { type: 'long', since: now - 50 * H }]) assert.doesNotMatch(t(ev), /[—–]/);
+  const msg = buildMessage('FE', [{ text: t({ type: 'status', to: 'shrink' }) }, { text: t({ type: 'status', to: 'low' }) }]);
+  assert.equal(msg.text, 'FE booking availability: ROOM TO TIGHTEN: S, RUNNING LOW: S');
 });
 test('shipped config is valid', () => {
   const cfg = loadConfig();

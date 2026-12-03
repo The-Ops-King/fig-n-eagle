@@ -22,9 +22,9 @@ export async function readCalendar(ghl, calId, { now, rules, timezone, wasLow = 
     if (window === null) return { error: 'This calendar has no date range set, so there is no window to check.' };
     const members = (cal.teamMembers || []).filter((m) => m.selected !== false && m.userId);
     if (!members.length) return { error: 'No team members are assigned to this calendar.' };
-    const end = now + window * 86_400_000;
+    const end = now + (Math.ceil(window) + 1) * 86_400_000; // GHL trims to its own date range
     const memberSlots = await mapLimit(members, MEMBER_CONCURRENCY, (m) => ghl.freeSlots(calId, m.userId, now, end, timezone));
-    return { window, ...evaluate({ memberSlots, durMs: durationMs(cal), now, window, rules, wasLow }) };
+    return { window, ...evaluate({ memberSlots, durMs: durationMs(cal), now, window, rules, wasLow, timeZone: timezone }) };
   } catch (e) {
     return { error: e.message };
   }
