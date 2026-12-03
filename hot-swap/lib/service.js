@@ -29,7 +29,7 @@ export async function poolFromGhl(cfg, ghl, overrides = []) {
   for (const o of overrides) {
     if (o.action === 'remove') byId.delete(o.ghl_user_id);
     else if (o.action === 'add' && !byId.has(o.ghl_user_id)) {
-      byId.set(o.ghl_user_id, { name: o.name, ghlUserId: o.ghl_user_id, email: o.email, role: 'added', slackUserId: o.slack_user_id, availabilityCalendarId: null });
+      byId.set(o.ghl_user_id, { name: o.name, ghlUserId: o.ghl_user_id, email: o.email, role: o.availability_calendar_id ? 'closer' : 'added', slackUserId: o.slack_user_id, availabilityCalendarId: o.availability_calendar_id || null });
     }
   }
   return [...byId.values()].map((p) => ({ ...p, id: p.ghlUserId }));
@@ -44,7 +44,9 @@ export async function resolvePeople(cfg, slack, ghl) {
   })));
   const m = cfg.slack.manager || {};
   const manager = { ...m, slackUserId: m.slackUserId || (await slack.userIdByEmail(m.email)) };
-  return { people, manager, byId: new Map(people.map((p) => [p.id, p])) };
+  // Admins can run every manager command; only the manager gets the alerts and escalation tags.
+  const admins = (cfg.slack.admins || []).map((a) => a.slackUserId).filter(Boolean);
+  return { people, manager, admins, byId: new Map(people.map((p) => [p.id, p])) };
 }
 
 export async function personForSlackUser(team, slack, slackUserId) {
@@ -54,7 +56,9 @@ export async function personForSlackUser(team, slack, slackUserId) {
   return team.people.find((p) => p.email && p.email.toLowerCase() === email) || null;
 }
 
-const isManager = (team, slackUserId) => team.manager.slackUserId && team.manager.slackUserId === slackUserId;
+// Manager or admin: may run manager commands and act on anyone's hours.
+export const isManager = (team, slackUserId) => !!slackUserId
+  && (team.manager.slackUserId === slackUserId || (team.admins || []).includes(slackUserId));
 
 // ---------- availability ----------
 
@@ -770,13 +774,27 @@ export async function ghlUserForSlack(cfg, { ghl, slack, team }, slackUserId) {
   return u ? { user: toUser(u, email) } : { error: `No GHL user has the email ${email} (<@${slackUserId}>'s Slack email). Their GHL email must match, or add them to pool.slackUserIds in the config.` };
 }
 
+// The person's own calendar in pool.calendarGroupId (or closerCalendarGroupId): a calendar
+// in that group whose only team member is them. Used to read their free hours.
+export async function personalCalendarFor(cfg, ghl, ghlUserId) {
+  const group = cfg.pool.calendarGroupId || cfg.pool.closerCalendarGroupId;
+  if (!group) return null;
+  const mine = (await ghl.calendarsInGroup(group))
+    .filter((c) => (c.teamMembers || []).length === 1 && c.teamMembers[0].userId === ghlUserId);
+  return mine.length === 1 ? mine[0] : null;
+}
+
 export async function addToPool(cfg, ctx, { slackUserId, by }) {
   if (ctx.team.people.some((p) => p.slackUserId === slackUserId)) return { ok: true, message: `<@${slackUserId}> is already in the hot-swap pool.` };
   const { user: u, error } = await ghlUserForSlack(cfg, ctx, slackUserId);
   if (!u) return { ok: false, message: error };
-  await store.setPoolOverride({ client: cfg.client, ghlUserId: u.ghlUserId, action: 'add', name: u.name, email: u.email, slackUserId, changedBy: by });
+  const cal = await personalCalendarFor(cfg, ctx.ghl, u.ghlUserId);
+  await store.setPoolOverride({ client: cfg.client, ghlUserId: u.ghlUserId, action: 'add', name: u.name, email: u.email, slackUserId, changedBy: by, availabilityCalendarId: cal?.id || null });
   await ctx.ghl.setCalendarTeam(cfg.ghl.onCall.calendarId, [...new Set([...ctx.team.people.map((p) => p.ghlUserId), u.ghlUserId])]);
-  return { ok: true, message: `Added <@${slackUserId}> (${u.name}) to the hot-swap pool. They'll be included from the next roster run.` };
+  const how = cal
+    ? `Their free hours come from "${cal.name}".`
+    : `I couldn't find a calendar of theirs in the closer calendar group, so they count as free every coverage hour they don't have a call.`;
+  return { ok: true, message: `Added <@${slackUserId}> (${u.name}) to the hot-swap pool. ${how} They'll be included from the next roster run.` };
 }
 
 export async function removeFromPool(cfg, ctx, { slackUserId, by }) {

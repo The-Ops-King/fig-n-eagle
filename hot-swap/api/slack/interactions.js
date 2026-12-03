@@ -79,7 +79,7 @@ export async function POST(request) {
         const requestId = String(action.block_id || '').replace(/^req_/, '');
         const pick = action.selected_user;
         background(async (ctx) => {
-          if (ctx.team.manager.slackUserId !== user) return { message: `Only ${ctx.team.manager.name} can assign a hot swap. Use "I've got it" to take it yourself.` };
+          if (!svc.isManager(ctx.team, user)) return { message: `Only ${ctx.team.manager.name} can assign a hot swap. Use "I've got it" to take it yourself.` };
           return svc.claimSwap(cfg, { ...ctx, requestId, slackUserId: pick, assignedBy: user });
         });
         return empty();
@@ -122,7 +122,7 @@ export async function POST(request) {
         }
         if (Object.keys(errors).length) return json({ response_action: 'errors', errors });
         background(async (ctx) => {
-          if (ctx.team.manager.slackUserId !== user) return { message: `Only ${ctx.team.manager.name} can change coverage dates.` };
+          if (!svc.isManager(ctx.team, user)) return { message: `Only ${ctx.team.manager.name} can change coverage dates.` };
           return svc.setCoverage(cfg, ctx, {
             day, scope, mode, by: user,
             firstHour: mode === 'hours' ? Number(from) : null,

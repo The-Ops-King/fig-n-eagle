@@ -90,7 +90,7 @@ export async function POST(request) {
     const phase = sub === 'tomorrow' ? 'plan' : 'confirm';
     const responseUrl = form.get('response_url');
     waitUntil(context(base).then(async (ctx) => {
-      if (ctx.team.manager.slackUserId !== user) {
+      if (!svc.isManager(ctx.team, user)) {
         return followUp(responseUrl, `Only ${ctx.team.manager.name} can run \`/hotswap ${sub}\`.`);
       }
       const r = await svc.publishRoster(base.cfg, { ...ctx, day, phase, fresh: false });
@@ -105,7 +105,7 @@ export async function POST(request) {
     const title = 'Hot-swap coverage';
     const { view } = await base.slack.openView(form.get('trigger_id'), loadingView(title));
     waitUntil(context(base).then(async (ctx) => {
-      if (ctx.team.manager.slackUserId !== user) {
+      if (!svc.isManager(ctx.team, user)) {
         return base.slack.updateView(view.id, messageView(title, `Only ${ctx.team.manager.name} can change coverage dates.`));
       }
       const tomorrow = nextDateKey(dateKey(Date.now(), base.cfg.timezone));
@@ -118,7 +118,7 @@ export async function POST(request) {
     const responseUrl = form.get('response_url');
     const confirmed = text.split(/\s+/)[1]?.toLowerCase() === 'confirm';
     waitUntil(context(base).then(async (ctx) => {
-      if (ctx.team.manager.slackUserId !== user) return followUp(responseUrl, `Only ${ctx.team.manager.name} can reset.`);
+      if (!svc.isManager(ctx.team, user)) return followUp(responseUrl, `Only ${ctx.team.manager.name} can reset.`);
       if (!svc.isTestClient(base.cfg)) return followUp(responseUrl, `Reset only works on the test setup. This is the live setup (${base.cfg.client}), so nothing was touched.`);
       if (!confirmed) {
         return followUp(responseUrl, [
@@ -139,7 +139,7 @@ export async function POST(request) {
     const responseUrl = form.get('response_url');
     const days = Math.min(Math.max(parseInt(text.split(/\s+/)[1], 10) || 7, 1), 90);
     waitUntil(context(base).then(async (ctx) => {
-      if (ctx.team.manager.slackUserId !== user) return followUp(responseUrl, `Only ${ctx.team.manager.name} can see insights.`);
+      if (!svc.isManager(ctx.team, user)) return followUp(responseUrl, `Only ${ctx.team.manager.name} can see insights.`);
       return followUp(responseUrl, await svc.insights(base.cfg, ctx.team, days));
     }).catch((e) => { console.error(e); return followUp(responseUrl, `Something went wrong: ${e.message}`); }));
     return ephemeral('Crunching the numbers…');
@@ -151,7 +151,7 @@ export async function POST(request) {
     const hour = parseHour(text.replace(/<@[^>]+>/g, ''));
     const tomorrowWanted = /\btomorrow\b/i.test(text);
     waitUntil(context(base).then(async (ctx) => {
-      if (ctx.team.manager.slackUserId !== user) return followUp(responseUrl, `Only ${ctx.team.manager.name} can assign hours.`);
+      if (!svc.isManager(ctx.team, user)) return followUp(responseUrl, `Only ${ctx.team.manager.name} can assign hours.`);
       if (hour == null) return followUp(responseUrl, usage);
       const who = await resolveUser(text, base.slack, usage, { strip: [/\btomorrow\b/gi, HOUR_WORD], prefer: (u) => inPool(ctx, u) });
       if (!who.id) return followUp(responseUrl, who.message);
@@ -168,7 +168,7 @@ export async function POST(request) {
     const responseUrl = form.get('response_url');
     waitUntil(context(base).then(async (ctx) => {
       if (sub === 'pool') return followUp(responseUrl, svc.describePool(ctx.team));
-      if (ctx.team.manager.slackUserId !== user) return followUp(responseUrl, `Only ${ctx.team.manager.name} can change the pool.`);
+      if (!svc.isManager(ctx.team, user)) return followUp(responseUrl, `Only ${ctx.team.manager.name} can change the pool.`);
       // Escaped <@U123> when Slack sends one, otherwise the plain @name is matched to a Slack user.
       const who = await resolveUser(text, base.slack, `Usage: \`/hotswap ${sub} @name\``, {
         // remove: someone in the pool. add: someone not in it who has a GHL user.

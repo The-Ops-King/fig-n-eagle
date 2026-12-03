@@ -23,7 +23,13 @@
       "name": "David Hess",
       "email": "david@catalyst.surf",
       "slackUserId": "U0A5AGHU0RY"
-    }
+    },
+    "admins": [
+      {
+        "name": "J Tyler Ray",
+        "slackUserId": "U0CCS9JKRCK"
+      }
+    ]
   },
   "coverage": {
     "days": [
@@ -58,11 +64,10 @@
   },
   "blockTitle": "Hot Swap On-Call",
   "pool": {
-    "closerCalendarGroupId": "6yiWwMQmrQy110AFmnwT",
+    "closerCalendarGroupId": null,
+    "calendarGroupId": "6yiWwMQmrQy110AFmnwT",
     "include": [],
     "exclude": [],
-    "slackUserIds": {
-      "Z9wohsm5C7HVlprjWFVE": "U0C4GLDBY92"
-    }
+    "slackUserIds": {}
   }
 }

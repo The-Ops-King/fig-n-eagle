@@ -108,3 +108,16 @@ CREATE TABLE IF NOT EXISTS manager_alerts (
 
 -- Posted "unclaimed" alert (so a later claim can delete it).
 ALTER TABLE swap_requests ADD COLUMN IF NOT EXISTS escalation_ts TEXT;
+
+-- Personal calendar used for availability of someone added from Slack.
+ALTER TABLE pool_overrides ADD COLUMN IF NOT EXISTS availability_calendar_id TEXT;
+
+-- Every roster message posted (roster_posts keeps only the latest per day, so the
+-- night-before plan was lost once the morning roster posted). Used by reset.
+CREATE TABLE IF NOT EXISTS roster_messages (
+  client   TEXT NOT NULL,
+  day      DATE NOT NULL,
+  channel  TEXT NOT NULL,
+  ts       TEXT NOT NULL,
+  PRIMARY KEY (client, channel, ts)
+);

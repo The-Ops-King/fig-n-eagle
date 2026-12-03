@@ -23,7 +23,6 @@ function validate(cfg) {
   need(c && Number.isInteger(c.firstHour) && Number.isInteger(c.lastHour) && c.firstHour <= c.lastHour, 'coverage.firstHour/lastHour invalid');
   const pool = cfg.pool;
   need(pool && typeof pool === 'object' && !Array.isArray(pool), 'pool must be an object');
-  need(pool.closerCalendarGroupId || pool.include?.length, 'pool needs closerCalendarGroupId or include entries');
   const ids = new Set();
   for (const p of pool.include || []) {
     need(p.ghlUserId && p.availabilityCalendarId && p.name, `pool.include entry incomplete: ${JSON.stringify(p)}`);
