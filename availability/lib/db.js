@@ -5,6 +5,13 @@ import path from 'node:path';
 
 const SCHEMA = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'db', 'schema.sql'), 'utf8');
 let sql;
+
+// Splits schema.sql into statements. Comments are removed first (whole-line and trailing), so a
+// semicolon inside a comment can't split a statement. The schema has no string literals.
+export function schemaStatements(text) {
+  return text.split('\n').map((l) => l.replace(/--.*$/, '')).join('\n')
+    .split(';').map((s) => s.trim()).filter(Boolean);
+}
 let ready;
 
 function conn() {
@@ -14,9 +21,7 @@ function conn() {
     sql = neon(url);
   }
   ready ??= (async () => {
-    const statements = SCHEMA.split('\n').filter((l) => !l.trim().startsWith('--')).join('\n')
-      .split(';').map((s) => s.trim()).filter(Boolean);
-    for (const st of statements) await sql.query(st);
+    for (const st of schemaStatements(SCHEMA)) await sql.query(st);
   })().catch((e) => { ready = undefined; throw e; });
   return ready.then(() => sql);
 }
