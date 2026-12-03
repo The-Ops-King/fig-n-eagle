@@ -63,6 +63,9 @@ export async function saveRosterPost(client, day, channel, ts) {
   await db()`
     INSERT INTO roster_posts (client, day, channel, ts) VALUES (${client}, ${day}, ${channel}, ${ts})
     ON CONFLICT (client, day) DO UPDATE SET channel = EXCLUDED.channel, ts = EXCLUDED.ts`;
+  await db()`
+    INSERT INTO roster_messages (client, day, channel, ts) VALUES (${client}, ${day}, ${channel}, ${ts})
+    ON CONFLICT DO NOTHING`;
 }
 
 export async function createRequest(r) {
@@ -193,6 +196,7 @@ export async function markAlerted(client, day, hours) {
 export async function trackedMessages(client) {
   return db()`
     SELECT channel, ts FROM roster_posts WHERE client = ${client}
+    UNION SELECT channel, ts FROM roster_messages WHERE client = ${client}
     UNION SELECT channel, ts FROM cover_messages WHERE client = ${client}
     UNION SELECT channel, ts FROM gap_boards WHERE client = ${client}
     UNION SELECT channel, ts FROM swap_requests WHERE client = ${client} AND ts IS NOT NULL
@@ -208,6 +212,7 @@ export async function slotEventIds(client) {
 export async function wipeActivity(client) {
   await db()`DELETE FROM roster_slots WHERE client = ${client}`;
   await db()`DELETE FROM roster_posts WHERE client = ${client}`;
+  await db()`DELETE FROM roster_messages WHERE client = ${client}`;
   await db()`DELETE FROM swap_requests WHERE client = ${client}`;
   await db()`DELETE FROM cover_messages WHERE client = ${client}`;
   await db()`DELETE FROM gap_boards WHERE client = ${client}`;
