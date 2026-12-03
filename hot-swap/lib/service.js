@@ -746,24 +746,43 @@ async function applyCoverageChange(cfg, ctx, day) {
 
 // ---------- pool management from Slack ----------
 
-async function ghlUserForSlack(cfg, { ghl, slack }, slackUserId) {
-  const email = await slack.emailByUserId(slackUserId).catch(() => null);
+// The GHL user behind a Slack user. People already known to the app (current pool,
+// config `pool.include`, `pool.slackUserIds`) resolve by Slack ID with no lookups;
+// anyone else is matched by their Slack email to a GHL user's email.
+// Returns { user } or { error } (a message saying exactly what didn't match).
+export async function ghlUserForSlack(cfg, { ghl, slack, team }, slackUserId) {
+  const known = team?.people.find((p) => p.slackUserId === slackUserId)
+    || (cfg.pool.include || []).find((p) => p.slackUserId === slackUserId);
+  if (known) return { user: { ghlUserId: known.ghlUserId, name: known.name, email: (known.email || '').toLowerCase() } };
+
+  const toUser = (u, email) => ({ ghlUserId: u.id, name: u.name || [u.firstName, u.lastName].filter(Boolean).join(' '), email: (u.email || email || '').toLowerCase() });
   const mapped = Object.entries(cfg.pool.slackUserIds || {}).find(([, s]) => s === slackUserId)?.[0];
-  const u = mapped ? await ghl.user(mapped) : await ghl.userByEmail(email);
-  return u ? { ghlUserId: u.id, name: u.name || [u.firstName, u.lastName].filter(Boolean).join(' '), email: (u.email || email || '').toLowerCase() } : null;
+  if (mapped) {
+    const u = await ghl.user(mapped);
+    return u ? { user: toUser(u) } : { error: `<@${slackUserId}> is mapped to GHL user ${mapped} in the config, but GHL has no such user.` };
+  }
+
+  let email = null;
+  let why = 'their Slack profile has no email';
+  try { email = await slack.emailByUserId(slackUserId); } catch (e) { why = e.slackError === 'missing_scope' ? "the Slack app is missing the users:read.email scope" : e.message; }
+  if (!email) return { error: `Couldn't read <@${slackUserId}>'s email from Slack (${why}), so I can't find them in GHL.` };
+  const u = await ghl.userByEmail(email);
+  return u ? { user: toUser(u, email) } : { error: `No GHL user has the email ${email} (<@${slackUserId}>'s Slack email). Their GHL email must match, or add them to pool.slackUserIds in the config.` };
 }
 
 export async function addToPool(cfg, ctx, { slackUserId, by }) {
-  const u = await ghlUserForSlack(cfg, ctx, slackUserId);
-  if (!u) return { ok: false, message: `<@${slackUserId}> doesn't match a GHL user by email. Their Slack and GHL emails must match (or add them to pool.slackUserIds in the config).` };
+  if (ctx.team.people.some((p) => p.slackUserId === slackUserId)) return { ok: true, message: `<@${slackUserId}> is already in the hot-swap pool.` };
+  const { user: u, error } = await ghlUserForSlack(cfg, ctx, slackUserId);
+  if (!u) return { ok: false, message: error };
   await store.setPoolOverride({ client: cfg.client, ghlUserId: u.ghlUserId, action: 'add', name: u.name, email: u.email, slackUserId, changedBy: by });
   await ctx.ghl.setCalendarTeam(cfg.ghl.onCall.calendarId, [...new Set([...ctx.team.people.map((p) => p.ghlUserId), u.ghlUserId])]);
   return { ok: true, message: `Added <@${slackUserId}> (${u.name}) to the hot-swap pool. They'll be included from the next roster run.` };
 }
 
 export async function removeFromPool(cfg, ctx, { slackUserId, by }) {
-  const u = await ghlUserForSlack(cfg, ctx, slackUserId);
-  if (!u) return { ok: false, message: `<@${slackUserId}> doesn't match a GHL user by email.` };
+  const person = ctx.team.people.find((p) => p.slackUserId === slackUserId);
+  if (!person) return { ok: true, message: `<@${slackUserId}> isn't in the hot-swap pool, so there's nothing to remove.` };
+  const u = { ghlUserId: person.ghlUserId, name: person.name, email: (person.email || '').toLowerCase() };
   await store.setPoolOverride({ client: cfg.client, ghlUserId: u.ghlUserId, action: 'remove', name: u.name, email: u.email, slackUserId, changedBy: by });
   // Free their remaining on-call hours so they show as NOT COVERED with a cover button.
   const today = dateKey(Date.now(), cfg.timezone);
