@@ -44,6 +44,7 @@ slack-manifest.yaml        Slack app definition
 On-call shifts are appointments on a dedicated GHL calendar (`ghl.onCall.calendarId`), booked against an internal contact (`ghl.onCall.contactId`, "Hot Swap On-Call"), with notifications off. Open that calendar in GHL to see everyone's shifts. It isn't in any calendar group, so workflows filtered to specific calendars or groups don't fire. The app adds and removes team members on it automatically to match the pool.
 
 ## Who's in the pool
+- **Closers, by list:** with `pool.closerCalendarGroupId: null`, only the people in `pool.include` are in the pool (each with `ghlUserId`, `availabilityCalendarId`, `slackUserId`). Fig & Eagle runs this way while closers are phased in.
 - **Closers, automatically:** every active calendar in the GHL calendar group `pool.closerCalendarGroupId` (Fig & Eagle: *Family Clarity Calls*) is one closer, and their availability is read from that calendar. Onboarding a closer = creating their calendar in that group, which you already do. Deactivating or removing it takes them out.
 - **From Slack (manager only):** `/hotswap add @name` adds anyone (e.g. a setter); `/hotswap remove @name` takes someone out and frees their remaining hours. People added without a personal calendar count as available for all coverage hours except where they have appointments. `/hotswap pool` lists everyone.
 - The app keeps the Hot Swap On-Call calendar's team in sync with the pool on every roster run.
