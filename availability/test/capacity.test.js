@@ -25,6 +25,13 @@ test('callsByDay adds up closers and cuts at each day boundary', () => {
   const a = [now + H, now + D + H];
   const b = [now + H, now + 2 * D + H];
   assert.deepEqual(callsByDay([a, b], 45 * M, now, 3), [2, 3, 4]);
+})
+test('callsByDay counts calendar days in the business timezone, like GHL', () => {
+  const eveningET = Date.UTC(2026, 11, 3, 1); // Wed 12/2 8 PM ET
+  const slots = [Date.UTC(2026, 11, 3, 3), Date.UTC(2026, 11, 3, 14), Date.UTC(2026, 11, 5, 14), Date.UTC(2026, 11, 6, 14)];
+  // 10 PM Wed = day 1, Thu 9 AM = day 2, Sat 9 AM = day 4 (outside 3 days)
+  assert.deepEqual(callsByDay([slots], 45 * M, eveningET, 3, 'America/New_York'), [1, 2, 2]);
+  assert.deepEqual(callsByDay([slots], 45 * M, eveningET, 3, 'UTC'), [2, 2, 3]);
 });
 test('evaluate: fewer than 6 calls is low and suggests one more day', () => {
   const r = evaluate({ memberSlots: [[now + H, now + 2 * H]], durMs: 45 * M, now, window: 3, rules });

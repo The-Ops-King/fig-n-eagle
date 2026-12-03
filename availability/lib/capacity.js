@@ -29,13 +29,24 @@ export function countCalls(slotStarts, durMs) {
   return n;
 }
 
-// callsByDay[d - 1] = open calls (all closers added up) that start within d days from now.
-export function callsByDay(memberSlots, durMs, now, maxDays) {
+// Local calendar day number (days since epoch) of a moment in a timezone.
+const dayFmt = new Map();
+export function localDay(ms, timeZone) {
+  if (!dayFmt.has(timeZone)) dayFmt.set(timeZone, new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }));
+  const [y, m, d] = dayFmt.get(timeZone).format(ms).split('-').map(Number);
+  return Date.UTC(y, m - 1, d) / DAY;
+}
+
+// callsByDay[d - 1] = open calls (all closers added up) in the first d calendar days, counting
+// today as day 1. GHL's date range works this way: "3 days" is today plus the next two dates,
+// not 72 hours from now, so a new day enters the window at midnight in the business timezone.
+export function callsByDay(memberSlots, durMs, now, maxDays, timeZone = 'UTC') {
   const days = Math.ceil(maxDays);
+  const today = localDay(now, timeZone);
+  const indexed = memberSlots.map((slots) => slots.filter((s) => s >= now).map((s) => [s, localDay(s, timeZone) - today]));
   const out = [];
   for (let d = 1; d <= days; d++) {
-    const end = now + Math.min(d, maxDays) * DAY;
-    out.push(memberSlots.reduce((sum, slots) => sum + countCalls(slots.filter((s) => s >= now && s < end), durMs), 0));
+    out.push(indexed.reduce((sum, slots) => sum + countCalls(slots.filter(([, i]) => i < d).map(([s]) => s), durMs), 0));
   }
   return out;
 }
@@ -46,8 +57,8 @@ export function callsByDay(memberSlots, durMs, now, maxDays) {
 //   shrink: a window at least one day shorter (never below minWindowDays) would still have
 //           clearCalls (8), so shrinking can't drop it straight back to low.
 //   ok:     neither
-export function evaluate({ memberSlots, durMs, now, window, rules, wasLow = false }) {
-  const byDay = callsByDay(memberSlots, durMs, now, window);
+export function evaluate({ memberSlots, durMs, now, window, rules, wasLow = false, timeZone = 'UTC' }) {
+  const byDay = callsByDay(memberSlots, durMs, now, window, timeZone);
   const calls = byDay[byDay.length - 1] ?? 0;
   const shorter = window - 1;
   const callsShorter = shorter >= rules.minWindowDays ? byDay[Math.ceil(shorter) - 1] : null;
