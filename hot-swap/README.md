@@ -45,19 +45,22 @@ On-call shifts are appointments on a dedicated GHL calendar (`ghl.onCall.calenda
 
 ## Who's in the pool
 - **Closers, by list:** with `pool.closerCalendarGroupId: null`, only the people in `pool.include` are in the pool (each with `ghlUserId`, `availabilityCalendarId`, `slackUserId`). Fig & Eagle runs this way while closers are phased in.
+- **Closers, by Slack (Fig & Eagle live):** with `pool.closerCalendarGroupId: null` the pool is exactly who the manager adds with `/hotswap add` and removes with `/hotswap remove`. On add, the app looks in `pool.calendarGroupId` for a calendar whose only team member is that person and reads their free hours from it; with none (or more than one), they count as free whenever they have no call.
 - **Closers, automatically:** every active calendar in the GHL calendar group `pool.closerCalendarGroupId` (Fig & Eagle: *Family Clarity Calls*) is one closer, and their availability is read from that calendar. Onboarding a closer = creating their calendar in that group, which you already do. Deactivating or removing it takes them out.
 - **From Slack (manager only):** `/hotswap add @name` adds anyone (e.g. a setter); `/hotswap remove @name` takes someone out and frees their remaining hours. People added without a personal calendar count as available for all coverage hours except where they have appointments. `/hotswap pool` lists everyone.
 - The app keeps the Hot Swap On-Call calendar's team in sync with the pool on every roster run.
 - Slack is matched to GHL by email. If someone's emails differ, map them in `pool.slackUserIds` (`{ "ghlUserId": "SlackUserId" }`).
 
 ## Slash commands
+Manager commands work for `slack.manager` and anyone in `slack.admins`. Only the manager gets the uncovered-hour DMs and escalation tags.
+
 | Command | Who | What |
 |---|---|---|
 | `/hotswap` | anyone | request a hot swap for one of your upcoming calls |
 | `/hotswap pool` | anyone | list the pool |
 | `/hotswap help` | anyone | explain commands and buttons |
 | `/hotswap today` / `/hotswap tomorrow` | manager | build or refresh the roster now (edits the existing message) |
-| `/hotswap add @name` / `/hotswap remove @name` | manager | change the pool |
+| `/hotswap add @name` / `/hotswap remove @name` | manager or admin | change the pool |
 | `/hotswap insights [days]` | manager | last 7 (or N) days: % of hours fully covered and which hours run short; swaps requested/claimed/never claimed, median time to claim; who hands off, takes, picks up and releases the most |
 | `/hotswap reset` → `/hotswap reset confirm` | manager, **test setup only** | wipes test on-call appointments, all appointments on the test calendars (±14 days), the app's tracked Slack messages and pending alerts, and logged activity. Keeps dates rules and pool changes. Refuses to run on a live client. |
 | `/hotswap assign @name 3pm [tomorrow]` | manager | puts someone on call for an hour (refused only if they have a call then); they get a DM. On a hot-swap request, the **Manager: assign to…** picker gives the call to someone, same as if they'd claimed it. |

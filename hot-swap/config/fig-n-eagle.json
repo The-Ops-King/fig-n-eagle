@@ -23,7 +23,13 @@
       "name": "David Hess",
       "email": "david@catalyst.surf",
       "slackUserId": "U0A5AGHU0RY"
-    }
+    },
+    "admins": [
+      {
+        "name": "J Tyler Ray",
+        "slackUserId": "U0CCS9JKRCK"
+      }
+    ]
   },
   "coverage": {
     "days": [
@@ -59,32 +65,8 @@
   "blockTitle": "Hot Swap On-Call",
   "pool": {
     "closerCalendarGroupId": null,
-    "include": [
-      {
-        "name": "Happiness Njoku",
-        "ghlUserId": "HuFrWypi2u6VlrQbt2oF",
-        "email": "happiness@figandeagle.com",
-        "role": "closer",
-        "availabilityCalendarId": "NTMlyEWpqmcm3z9AAcMo",
-        "slackUserId": "U0BFF6XNT50"
-      },
-      {
-        "name": "Vince Snyder",
-        "ghlUserId": "7fKkZ3NDlColMJRkflND",
-        "email": "vince@figandeagle.com",
-        "role": "closer",
-        "availabilityCalendarId": "grAVhnpl3z9pAtiPsG0b",
-        "slackUserId": "U0BLFCFK726"
-      },
-      {
-        "name": "Rosaline Daher",
-        "ghlUserId": "DZT1M9U5TIUbp0kO7YaT",
-        "email": "rosaline@figandeagle.com",
-        "role": "closer",
-        "availabilityCalendarId": "NuqVGmIaDZGlWBrA3LQM",
-        "slackUserId": "U0C4GLDBY92"
-      }
-    ],
+    "calendarGroupId": "6yiWwMQmrQy110AFmnwT",
+    "include": [],
     "exclude": [],
     "slackUserIds": {}
   }

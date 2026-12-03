@@ -104,13 +104,14 @@ export async function poolOverrides(client) {
   return db()`SELECT * FROM pool_overrides WHERE client = ${client}`;
 }
 
-export async function setPoolOverride({ client, ghlUserId, action, name, email, slackUserId, changedBy }) {
+export async function setPoolOverride({ client, ghlUserId, action, name, email, slackUserId, changedBy, availabilityCalendarId = null }) {
   await db()`
-    INSERT INTO pool_overrides (client, ghl_user_id, action, name, email, slack_user_id, changed_by)
-    VALUES (${client}, ${ghlUserId}, ${action}, ${name}, ${email}, ${slackUserId}, ${changedBy})
+    INSERT INTO pool_overrides (client, ghl_user_id, action, name, email, slack_user_id, changed_by, availability_calendar_id)
+    VALUES (${client}, ${ghlUserId}, ${action}, ${name}, ${email}, ${slackUserId}, ${changedBy}, ${availabilityCalendarId})
     ON CONFLICT (client, ghl_user_id) DO UPDATE
       SET action = EXCLUDED.action, name = EXCLUDED.name, email = EXCLUDED.email,
-          slack_user_id = EXCLUDED.slack_user_id, changed_by = EXCLUDED.changed_by, changed_at = now()`;
+          slack_user_id = EXCLUDED.slack_user_id, changed_by = EXCLUDED.changed_by, changed_at = now(),
+          availability_calendar_id = EXCLUDED.availability_calendar_id`;
 }
 
 export async function futureSlotsFor(client, ghlUserId, fromDay) {

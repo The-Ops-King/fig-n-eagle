@@ -108,3 +108,6 @@ CREATE TABLE IF NOT EXISTS manager_alerts (
 
 -- Posted "unclaimed" alert (so a later claim can delete it).
 ALTER TABLE swap_requests ADD COLUMN IF NOT EXISTS escalation_ts TEXT;
+
+-- Personal calendar used for availability of someone added from Slack.
+ALTER TABLE pool_overrides ADD COLUMN IF NOT EXISTS availability_calendar_id TEXT;
