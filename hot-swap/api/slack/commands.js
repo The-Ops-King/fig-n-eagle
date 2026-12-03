@@ -14,6 +14,7 @@ import { verifySlackSignature } from '../../lib/slack.js';
 import { baseContext, context, resetTeamCache } from '../../lib/context.js';
 import { dateKey, nextDateKey, formatDay } from '../../lib/time.js';
 import * as svc from '../../lib/service.js';
+import { resolveUser } from '../../lib/mentions.js';
 import { loadingView, messageView, requestView, datesView } from '../../lib/views.js';
 
 const HELP = [
@@ -38,6 +39,9 @@ const HELP = [
   '',
   '_Schedule: tomorrow\'s plan posts at 6 PM ET, today\'s roster at 7 AM ET. On-call hours appear on your GHL and Google calendar as "(Name) Hot Swap On-Call"._',
 ].join('\n');
+
+// Time words in "/hotswap assign" text, removed before matching the name.
+const HOUR_WORD = /\b\d{1,2}(?::00)?\s*(?:am|pm)?\b/gi;
 
 // "3pm", "3 pm", "15", "3:00pm", "9am". Bare 1-7 means PM, 8-11 AM, 12 noon.
 function parseHour(str) {
@@ -141,12 +145,15 @@ export async function POST(request) {
 
   if (sub === 'assign') {
     const responseUrl = form.get('response_url');
-    const target = text.match(/<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/)?.[1];
+    const usage = 'Usage: `/hotswap assign @name 3pm` (add `tomorrow` for tomorrow).';
     const hour = parseHour(text.replace(/<@[^>]+>/g, ''));
     const tomorrowWanted = /\btomorrow\b/i.test(text);
     waitUntil(context(base).then(async (ctx) => {
       if (ctx.team.manager.slackUserId !== user) return followUp(responseUrl, `Only ${ctx.team.manager.name} can assign hours.`);
-      if (!target || hour == null) return followUp(responseUrl, 'Usage: `/hotswap assign @name 3pm` (add `tomorrow` for tomorrow).');
+      if (hour == null) return followUp(responseUrl, usage);
+      const who = await resolveUser(text, base.slack, usage, [/\btomorrow\b/gi, HOUR_WORD]);
+      if (!who.id) return followUp(responseUrl, who.message);
+      const target = who.id;
       const today = dateKey(Date.now(), base.cfg.timezone);
       const day = tomorrowWanted ? nextDateKey(today) : today;
       const r = await svc.assignHourTo(base.cfg, ctx, { day, hour, slackUserId: target, by: user });
@@ -157,12 +164,13 @@ export async function POST(request) {
 
   if (sub === 'add' || sub === 'remove' || sub === 'pool') {
     const responseUrl = form.get('response_url');
-    // Needs "Escape channels, users, and links" on the slash command so @name arrives as <@U123|name>.
-    const target = text.match(/<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/)?.[1];
     waitUntil(context(base).then(async (ctx) => {
       if (sub === 'pool') return followUp(responseUrl, svc.describePool(ctx.team));
       if (ctx.team.manager.slackUserId !== user) return followUp(responseUrl, `Only ${ctx.team.manager.name} can change the pool.`);
-      if (!target) return followUp(responseUrl, `Usage: \`/hotswap ${sub} @name\` (pick the person from the @ menu).`);
+      // Escaped <@U123> when Slack sends one, otherwise the plain @name is matched to a Slack user.
+      const who = await resolveUser(text, base.slack, `Usage: \`/hotswap ${sub} @name\``);
+      if (!who.id) return followUp(responseUrl, who.message);
+      const target = who.id;
       const r = sub === 'add'
         ? await svc.addToPool(base.cfg, ctx, { slackUserId: target, by: user })
         : await svc.removeFromPool(base.cfg, ctx, { slackUserId: target, by: user });

@@ -10,16 +10,23 @@ export function verifySlackSignature({ rawBody, timestamp, signature, secret, no
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+// Workspace member list per bot token, kept 5 min across requests on a warm instance.
+const usersCache = new Map();
+
 export function slackClient({ token = process.env.SLACK_BOT_TOKEN, fetchImpl = fetch } = {}) {
   if (!token) throw new Error('Missing env SLACK_BOT_TOKEN');
   const emailCache = new Map();
 
-  async function api(method, body) {
+  // form: send as application/x-www-form-urlencoded (read methods like users.list).
+  async function api(method, body, { form = false } = {}) {
     for (let attempt = 0; ; attempt++) {
       const res = await fetchImpl(`https://slack.com/api/${method}`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json; charset=utf-8' },
-        body: JSON.stringify(body),
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': form ? 'application/x-www-form-urlencoded' : 'application/json; charset=utf-8',
+        },
+        body: form ? new URLSearchParams(body).toString() : JSON.stringify(body),
       });
       if (res.status === 429 && attempt < 3) {
         const wait = Number(res.headers.get('retry-after') || 1);
@@ -68,6 +75,20 @@ export function slackClient({ token = process.env.SLACK_BOT_TOKEN, fetchImpl = f
         }
       }
       return emailCache.get(key);
+    },
+    // Every member of the workspace.
+    async listUsers() {
+      const hit = usersCache.get(token);
+      if (hit && Date.now() - hit.at < 5 * 60_000) return hit.users;
+      const users = [];
+      let cursor = '';
+      do {
+        const r = await api('users.list', { limit: '200', ...(cursor ? { cursor } : {}) }, { form: true });
+        users.push(...(r.members || []));
+        cursor = r.response_metadata?.next_cursor || '';
+      } while (cursor);
+      usersCache.set(token, { at: Date.now(), users });
+      return users;
     },
     async emailByUserId(userId) {
       const { user } = await api('users.info', { user: userId });
