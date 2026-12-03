@@ -17,7 +17,7 @@ export function step(prev, reading, now, rules) {
   const base = prev ? { ...prev } : {
     status: null, pending_status: null, pending_count: 0, window_days: null, long_since: null,
     long_alerted: false, error_count: 0, error_alerted: false, last_calls: null, last_calls_short: null,
-    last_posted_at: null, last_tighten_at: null, low_window: null, last_low_at: null, fast_until: null,
+    last_posted_at: null, last_tighten_at: null, low_window: null, last_low_at: null, fast_until: null, status_window: null,
   };
   const events = [];
 
@@ -49,6 +49,7 @@ export function step(prev, reading, now, rules) {
     row.last_posted_at = new Date(now);
     if (kind === 'tighten') row.last_tighten_at = new Date(now);
     if (ev.to === 'low') { row.low_window = reading.window; row.last_low_at = new Date(now); }
+    if (ev.type === 'status') row.status_window = reading.window;
   };
 
   // Status changes must hold for confirmChecks checks in a row, so a calendar that hovers around
@@ -69,9 +70,14 @@ export function step(prev, reading, now, rules) {
   } else {
     const count = base.pending_status === reading.status ? base.pending_count + 1 : 1;
     const kind = KIND[reading.status];
-    if (count >= rules.confirmChecks && allowed(kind)) {
+    // Back in range is only news if someone changed the window since the last alert. Recovering on
+    // its own (bookings cancelled, or a fresh day entering GHL's window at midnight) is silent.
+    const alertWindow = base.status_window ?? (base.status === 'low' ? base.low_window : null) ?? reading.window;
+    const silent = reading.status === 'ok' && Number(alertWindow) === reading.window;
+    if (count >= rules.confirmChecks && (silent || allowed(kind))) {
       row.status = reading.status; row.pending_status = null; row.pending_count = 0;
-      posted(kind, { type: 'status', from: base.status, to: reading.status });
+      if (silent) row.status_window = reading.window;
+      else posted(kind, { type: 'status', from: base.status, to: reading.status });
     } else {
       row.pending_status = reading.status; row.pending_count = count;
     }

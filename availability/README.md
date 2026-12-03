@@ -8,7 +8,7 @@ Checks each watched GHL calendar (hourly, or every 10 minutes when it needs watc
 |---|---|---|
 | Running low | Fewer than `minCalls` (6) open calls in the calendar's date range. Once low, it stays low until it reaches `clearCalls` (8) | Suggests opening one more day. If the range is already 6+ days, says it needs more closer hours instead. Posts once per range size: again right away if the range is made longer and it's still low, otherwise a reminder once every `lowReminderHours` (24). |
 | Room to tighten | A range at least one day shorter would still have `clearCalls` (8) open calls | Suggests the shortest range (never below `minWindowDays`, 3) that still has 8. |
-| Back in range | A calendar leaves one of the two states above | One line. |
+| Back in range | A calendar leaves one of the two states above **and its date range was changed since that alert** | Recovering on its own (cancellations, or a fresh day entering at midnight) is silent. |
 | Long range | The range has been 6 or 7+ days for more than 48 hours | Once per stretch. Dropping below 6 days resets the clock. |
 | Can't read | GHL errors on the same calendar 3 checks in a row | Once, plus one line when it clears. |
 
