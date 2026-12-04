@@ -28,7 +28,9 @@ export async function poolFromGhl(cfg, ghl, overrides = []) {
   // Slack-made changes (/hotswap add|remove) win over the group and config.
   for (const o of overrides) {
     if (o.action === 'remove') byId.delete(o.ghl_user_id);
-    else if (o.action === 'add' && !byId.has(o.ghl_user_id)) {
+    else if (o.action === 'add' && byId.has(o.ghl_user_id)) {
+      if (o.slack_user_id) byId.get(o.ghl_user_id).slackUserId = o.slack_user_id; // linked from Slack
+    } else if (o.action === 'add') {
       byId.set(o.ghl_user_id, { name: o.name, ghlUserId: o.ghl_user_id, email: o.email, role: o.availability_calendar_id ? 'closer' : 'added', slackUserId: o.slack_user_id, availabilityCalendarId: o.availability_calendar_id || null });
     }
   }
@@ -833,12 +835,17 @@ async function applyCoverageChange(cfg, ctx, day) {
 // config `pool.include`, `pool.slackUserIds`) resolve by Slack ID with no lookups;
 // anyone else is matched by their Slack email to a GHL user's email.
 // Returns { user } or { error } (a message saying exactly what didn't match).
-export async function ghlUserForSlack(cfg, { ghl, slack, team }, slackUserId) {
+export async function ghlUserForSlack(cfg, { ghl, slack, team }, slackUserId, { ghlEmail } = {}) {
+  const toUser = (u, email) => ({ ghlUserId: u.id, name: u.name || [u.firstName, u.lastName].filter(Boolean).join(' '), email: (u.email || email || '').toLowerCase() });
+  // Manager said which GHL user this is (their Slack email is a different address).
+  if (ghlEmail) {
+    const u = await ghl.userByEmail(ghlEmail.toLowerCase());
+    return u ? { user: toUser(u, ghlEmail) } : { error: `No GHL user has the email ${ghlEmail}.` };
+  }
   const known = team?.people.find((p) => p.slackUserId === slackUserId)
     || (cfg.pool.include || []).find((p) => p.slackUserId === slackUserId);
   if (known) return { user: { ghlUserId: known.ghlUserId, name: known.name, email: (known.email || '').toLowerCase() } };
 
-  const toUser = (u, email) => ({ ghlUserId: u.id, name: u.name || [u.firstName, u.lastName].filter(Boolean).join(' '), email: (u.email || email || '').toLowerCase() });
   const mapped = Object.entries(cfg.pool.slackUserIds || {}).find(([, s]) => s === slackUserId)?.[0];
   if (mapped) {
     const u = await ghl.user(mapped);
@@ -850,15 +857,29 @@ export async function ghlUserForSlack(cfg, { ghl, slack, team }, slackUserId) {
   try { email = await slack.emailByUserId(slackUserId); } catch (e) { why = e.slackError === 'missing_scope' ? "the Slack app is missing the users:read.email scope" : e.message; }
   if (!email) return { error: `Couldn't read <@${slackUserId}>'s email from Slack (${why}), so I can't find them in GHL.` };
   const u = await ghl.userByEmail(email);
-  return u ? { user: toUser(u, email) } : { error: `No GHL user has the email ${email} (<@${slackUserId}>'s Slack email). Their GHL email must match, or add them to pool.slackUserIds in the config.` };
+  return u ? { user: toUser(u, email) } : { error: `No GHL user has the email ${email} (<@${slackUserId}>'s Slack email). If their GHL login uses another address, link them with \`/hotswap add <@${slackUserId}> as their-ghl@email.com\`.` };
 }
 
 // The person's own calendar in pool.calendarGroupId (or closerCalendarGroupId): a calendar
 // in that group whose only team member is them. Used to read their free hours.
-export async function addToPool(cfg, ctx, { slackUserId, by }) {
-  if (ctx.team.people.some((p) => p.slackUserId === slackUserId)) return { ok: true, message: `<@${slackUserId}> is already in the hot-swap pool.` };
-  const { user: u, error } = await ghlUserForSlack(cfg, ctx, slackUserId);
+// ghlEmail (optional): the GHL user to link this Slack user to, for people whose Slack email
+// isn't their GHL email. If that GHL user is already in the pool under another Slack account,
+// the pool switches to this one (their hours stay, they're tagged on the new account).
+export async function addToPool(cfg, ctx, { slackUserId, by, ghlEmail }) {
+  if (!ghlEmail && ctx.team.people.some((p) => p.slackUserId === slackUserId)) return { ok: true, message: `<@${slackUserId}> is already in the hot-swap pool.` };
+  const { user: u, error } = await ghlUserForSlack(cfg, ctx, slackUserId, { ghlEmail });
   if (!u) return { ok: false, message: error };
+  const existing = ctx.team.people.find((p) => p.ghlUserId === u.ghlUserId);
+  const fixed = (cfg.pool.slackUserIds || {})[u.ghlUserId];
+  if (fixed && fixed !== slackUserId) {
+    return { ok: false, message: `${u.name} is tied to <@${fixed}> in the config (pool.slackUserIds), so I can't link them to <@${slackUserId}> from Slack.` };
+  }
+  if (existing?.slackUserId === slackUserId) return { ok: true, message: `<@${slackUserId}> is already in the hot-swap pool as ${u.name}.` };
+  if (existing) {
+    await store.setPoolOverride({ client: cfg.client, ghlUserId: u.ghlUserId, action: 'add', name: u.name, email: u.email, slackUserId, changedBy: by, availabilityCalendarId: existing.availabilityCalendarId || null });
+    const was = existing.slackUserId ? ` instead of <@${existing.slackUserId}>` : '';
+    return { ok: true, message: `${u.name} is now <@${slackUserId}> in the hot-swap pool${was}. Their hours stay as they are; they can cover, swap and get tagged from this account.` };
+  }
   await store.setPoolOverride({ client: cfg.client, ghlUserId: u.ghlUserId, action: 'add', name: u.name, email: u.email, slackUserId, changedBy: by });
   await ctx.ghl.setCalendarTeam(cfg.ghl.onCall.calendarId, [...new Set([...ctx.team.people.map((p) => p.ghlUserId), u.ghlUserId])]);
   const schedules = await ctx.ghl.userSchedules(u.ghlUserId).catch(() => null);

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { typedName, matchUser, resolveUser } from '../lib/mentions.js';
+import { typedName, matchUser, resolveUser, AS_EMAIL } from '../lib/mentions.js';
 
 const users = [
   { id: 'U1', name: 'khaled', real_name: 'Khaled Haddad', profile: { display_name: 'Khaled', real_name: 'Khaled Haddad' } },
@@ -51,4 +51,20 @@ test('resolveUser narrows an ambiguous name with prefer()', async () => {
   assert.deepEqual(await resolveUser('add @sam', slack, 'usage', { prefer: async (u) => u.id === 'U4' }), { id: 'U4' });
   assert.match((await resolveUser('add @sam', slack, 'usage', { prefer: () => true })).message, /More than one person/);
   assert.match((await resolveUser('add @sam', slack, 'usage', { prefer: () => false })).message, /More than one person/);
+});
+
+test('an exact Slack handle beats another person whose display name is the same word', () => {
+  const vinces = [
+    { id: 'UV1', name: 'vince', real_name: 'Vince Snyder', profile: { display_name: 'Vince Snyder', real_name: 'Vince Snyder' } },
+    { id: 'UV2', name: 'vince939', real_name: 'Vince', profile: { display_name: 'Vince', real_name: 'Vince' } },
+  ];
+  assert.deepEqual(matchUser(vinces, 'vince'), { id: 'UV1' });
+  assert.deepEqual(matchUser(vinces, 'vince939'), { id: 'UV2' });
+});
+
+test('"add @name as email" leaves only the name to match', async () => {
+  for (const text of ['add @vince as vince@figandeagle.com', 'add @vince as <mailto:vince@figandeagle.com|vince@figandeagle.com>']) {
+    assert.equal(text.match(AS_EMAIL)[1], 'vince@figandeagle.com');
+    assert.equal(typedName(text, [AS_EMAIL]), 'vince');
+  }
 });
