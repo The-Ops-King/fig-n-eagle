@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { typedName, matchUser, resolveUser, AS_EMAIL } from '../lib/mentions.js';
+import { typedName, matchUser, resolveUser, splitEmail } from '../lib/mentions.js';
 
 const users = [
   { id: 'U1', name: 'khaled', real_name: 'Khaled Haddad', profile: { display_name: 'Khaled', real_name: 'Khaled Haddad' } },
@@ -62,9 +62,28 @@ test('an exact Slack handle beats another person whose display name is the same 
   assert.deepEqual(matchUser(vinces, 'vince939'), { id: 'UV2' });
 });
 
-test('"add @name as email" leaves only the name to match', async () => {
-  for (const text of ['add @vince as vince@figandeagle.com', 'add @vince as <mailto:vince@figandeagle.com|vince@figandeagle.com>']) {
-    assert.equal(text.match(AS_EMAIL)[1], 'vince@figandeagle.com');
-    assert.equal(typedName(text, [AS_EMAIL]), 'vince');
+// Shapes Slack really sends: escaping on gives <@U…|name> and <mailto:a|a>; off gives plain
+// text. People leave out "as", and a phone keyboard produced "@vince@figandeagle.com".
+test('splitEmail separates the GHL email from the name in every shape Slack sends', async () => {
+  const vinces = [
+    { id: 'U0AHHCVRH9R', name: 'vince', real_name: 'Vince Snyder', profile: { display_name: 'Vince Snyder', real_name: 'Vince Snyder' } },
+    { id: 'U0BLFCFK726', name: 'vince939', real_name: 'Vince', profile: { display_name: 'Vince', real_name: 'Vince' } },
+  ];
+  const sl = { listUsers: async () => vinces };
+  for (const text of [
+    'add @vince as vince@figandeagle.com',
+    'add @vince vince@figandeagle.com',
+    'add @vince@figandeagle.com',
+    'add @Vince Snyder as Vince@FigandEagle.com',
+    'add @vince as <mailto:vince@figandeagle.com|vince@figandeagle.com>',
+    'add <@U0AHHCVRH9R|vince> as <mailto:vince@figandeagle.com|vince@figandeagle.com>',
+    'add <@U0AHHCVRH9R|vince> <mailto:vince@figandeagle.com|vince@figandeagle.com>',
+    'add <@U0AHHCVRH9R> vince@figandeagle.com',
+  ]) {
+    const { text: rest, email } = splitEmail(text);
+    assert.equal(email, 'vince@figandeagle.com', text);
+    assert.deepEqual(await resolveUser(rest, sl, 'usage'), { id: 'U0AHHCVRH9R' }, text);
   }
+  assert.deepEqual(splitEmail('add @vince'), { text: 'add @vince', email: undefined });
+  assert.equal((await resolveUser(splitEmail('add vince@figandeagle.com').text, sl, 'usage')).message, 'usage');
 });

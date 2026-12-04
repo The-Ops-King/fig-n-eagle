@@ -62,6 +62,8 @@
     "calendarGroupId": "6yiWwMQmrQy110AFmnwT",
     "include": [],
     "exclude": [],
-    "slackUserIds": {}
+    "slackUserIds": {
+      "7fKkZ3NDlColMJRkflND": "U0AHHCVRH9R"
+    }
   }
 }
