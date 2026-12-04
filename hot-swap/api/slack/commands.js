@@ -14,7 +14,7 @@ import { verifySlackSignature } from '../../lib/slack.js';
 import { baseContext, context, resetTeamCache } from '../../lib/context.js';
 import { dateKey, nextDateKey, formatDay } from '../../lib/time.js';
 import * as svc from '../../lib/service.js';
-import { resolveUser, AS_EMAIL } from '../../lib/mentions.js';
+import { resolveUser, splitEmail } from '../../lib/mentions.js';
 import { loadingView, messageView, requestView, datesView } from '../../lib/views.js';
 
 const HELP = [
@@ -172,9 +172,8 @@ export async function POST(request) {
       // Escaped <@U123> when Slack sends one, otherwise the plain @name is matched to a Slack user.
       // "/hotswap add @name as their-ghl@email.com" links a Slack user whose Slack email isn't
       // their GHL email. Slack may send the address as <mailto:a@b.com|a@b.com>.
-      const ghlEmail = sub === 'add' ? text.match(AS_EMAIL)?.[1] : undefined;
-      const who = await resolveUser(text, base.slack, `Usage: \`/hotswap ${sub} @name\``, {
-        strip: [AS_EMAIL],
+      const { text: nameText, email: ghlEmail } = sub === 'add' ? splitEmail(text) : { text };
+      const who = await resolveUser(nameText, base.slack, `Usage: \`/hotswap ${sub} @name\` (add: \`/hotswap add @name their-ghl@email.com\` if their Slack email isn't their GHL login)`, {
         // remove: someone in the pool. add: someone not in it who has a GHL user.
         prefer: sub === 'remove' ? (u) => inPool(ctx, u) : async (u) => !inPool(ctx, u) && !!(await base.ghl.userByEmail(u.profile?.email)),
       });

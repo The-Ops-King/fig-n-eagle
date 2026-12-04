@@ -7,8 +7,24 @@
 
 const ESCAPED = /<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/;
 
-// "as their-ghl@email.com" after a name (Slack may wrap it as <mailto:a@b.com|a@b.com>).
-export const AS_EMAIL = /\bas\s+<?(?:mailto:)?([^\s|<>]+@[^\s|<>]+)(?:\|[^>]*)?>?/i;
+// "/hotswap add @name [as] their-ghl@email.com": split the email off the name. Handles what
+// Slack actually sends: plain text, an escaped <mailto:a@b.com|a@b.com>, an escaped
+// <@U123|name> mention, "as" left out, and "@vince@figandeagle.com" typed as one word
+// (name = the part before the email). Returns { text, email } with the email removed from text.
+const EMAIL = /<mailto:([^|>\s]+@[^|>\s]+)(?:\|[^>]*)?>|([A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/;
+export function splitEmail(text) {
+  const m = String(text).match(EMAIL);
+  if (!m) return { text: String(text), email: undefined };
+  const email = (m[1] || m[2]).toLowerCase();
+  const before = text.slice(0, m.index);
+  const after = text.slice(m.index + m[0].length);
+  // "@vince@figandeagle.com": the "@" right before the email starts a name, and that name is
+  // the email's local part.
+  const fused = /(^|\s)@$/.test(before) && !m[1];
+  const name = fused ? `@${email.split('@')[0]}` : '';
+  const head = fused ? before.replace(/@$/, '') : before.replace(/\s+as\s*$/i, ' ');
+  return { text: `${head}${name}${after}`.replace(/\s+/g, ' ').trim(), email };
+}
 
 const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ').trim();
 
