@@ -52,6 +52,12 @@ export function nextDateKey(key) {
   return d.toISOString().slice(0, 10);
 }
 
+// Calendar day `n` days from `key` (negative goes back).
+export function addDays(key, n) {
+  const { year, month, day } = parseDateKey(key);
+  return new Date(Date.UTC(year, month - 1, day + n)).toISOString().slice(0, 10);
+}
+
 export function weekdayOf(key) {
   const { year, month, day } = parseDateKey(key);
   return new Date(Date.UTC(year, month - 1, day)).getUTCDay();
