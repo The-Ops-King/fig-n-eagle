@@ -44,13 +44,7 @@
     "firstHour": 8,
     "lastHour": 20,
     "headcount": {
-      "default": 1,
-      "byHour": {
-        "13": 2,
-        "14": 2,
-        "15": 2,
-        "16": 2
-      }
+      "default": 1
     },
     "maxConsecutiveHours": 3
   },

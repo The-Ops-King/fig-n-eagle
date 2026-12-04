@@ -53,3 +53,15 @@ test('pickReplacement excludes the person dropping out', () => {
   assert.equal(p.id, 'b');
   assert.equal(pickReplacement({ hour: 8, people: [person('a', [9])] }), null);
 });
+
+test('coverage beats the consecutive-hours limit when nobody else is free', () => {
+  const r = planRoster({
+    hours: [8, 9, 10, 11],
+    people: [person('a', [8, 9, 10, 11]), person('b', [8])],
+    headcount: () => 1,
+    maxConsecutive: 2,
+  });
+  const seq = [8, 9, 10, 11].map((h) => r.assignments.get(h)[0]);
+  assert.equal(seq.every(Boolean), true);
+  assert.deepEqual(r.gaps, []);
+});

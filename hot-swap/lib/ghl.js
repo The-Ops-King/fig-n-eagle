@@ -53,19 +53,6 @@ export function ghlClient(cfg, { fetchImpl = fetch, token = process.env[cfg.ghl.
       return calCache.get(calendarId);
     },
 
-    // Bookable slot start times (ms) for one user on one calendar. Respects working hours,
-    // existing appointments and blocked slots, which is exactly "free to take a call".
-    async freeSlots(calendarId, userId, startMs, endMs, timeZone) {
-      const q = new URLSearchParams({ startDate: String(startMs), endDate: String(endMs), timezone: timeZone, userId });
-      const res = await call(`/calendars/${calendarId}/free-slots?${q}`);
-      const out = [];
-      for (const [k, v] of Object.entries(res)) {
-        if (k === 'traceId' || !v?.slots) continue;
-        for (const s of v.slots) out.push(Date.parse(s));
-      }
-      return out.sort((a, b) => a - b);
-    },
-
     // Appointments assigned to a user across all calendars. On-call shifts are appointments too,
     // so they're excluded by default: they aren't calls.
     async userEvents(userId, startMs, endMs, { includeOnCall = false } = {}) {
@@ -82,6 +69,13 @@ export function ghlClient(cfg, { fetchImpl = fetch, token = process.env[cfg.ghl.
       return events.filter((e) => !e.deleted);
     },
 
+    // The user's working-hours schedules (GHL "Availability"). Each has weekly `wday` rules,
+    // optional `date` overrides, an IANA timezone and the calendars it applies to.
+    async userSchedules(userId) {
+      const q = new URLSearchParams({ locationId, userId, limit: '50' });
+      const { schedules = [] } = await call(`/calendars/schedules/search?${q}`, { version: 'v3' });
+      return schedules.filter((s) => !s.deleted);
+    },
     // An on-call shift: an appointment on the dedicated "Hot Swap On-Call" calendar, assigned to
     // the person. Appointments sync to their Google Calendar and make them busy for round robin.
     async createOnCall({ userId, startMs, endMs, title }) {

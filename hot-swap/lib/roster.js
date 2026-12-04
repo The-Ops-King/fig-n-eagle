@@ -24,8 +24,11 @@ export function planRoster({ hours, people, headcount, maxConsecutive = 3, locke
       return n;
     };
 
-    const candidates = people
-      .filter((p) => p.free.has(hour) && !chosen.includes(p.id) && streak(p.id) < maxConsecutive)
+    // Coverage comes first: the consecutive-hours limit only decides between people. If the
+    // only ones free have hit it, they still get the hour rather than leaving it uncovered.
+    const free = people.filter((p) => p.free.has(hour) && !chosen.includes(p.id));
+    const rested = free.filter((p) => streak(p.id) < maxConsecutive);
+    const candidates = (rested.length ? rested : free)
       .sort((a, b) =>
         // 1. keep someone who is already on (fewer context switches)
         (prev.includes(b.id) - prev.includes(a.id)) ||

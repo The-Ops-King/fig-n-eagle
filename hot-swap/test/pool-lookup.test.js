@@ -34,22 +34,6 @@ test('others match by email, with a specific reason when they do not', async () 
   assert.match((await ghlUserForSlack(cfg, { ghl, slack: slack(scope), team }, 'U9')).error, /missing the users:read.email scope/);
 });
 
-test('personalCalendarFor finds the one group calendar owned only by that user', async () => {
-  const { personalCalendarFor } = await import('../lib/service.js');
-  const cals = [
-    { id: 'C1', name: 'Family Clarity Call Vince', teamMembers: [{ userId: 'G1' }] },
-    { id: 'C2', name: 'Round robin', teamMembers: [{ userId: 'G1' }, { userId: 'G2' }] },
-    { id: 'C3', name: 'Sandy', teamMembers: [{ userId: 'G3' }] },
-    { id: 'C4', name: 'Copy of Sandy', teamMembers: [{ userId: 'G3' }] },
-  ];
-  const ghl = { calendarsInGroup: async () => cals };
-  const c = { pool: { calendarGroupId: 'grp' } };
-  assert.equal((await personalCalendarFor(c, ghl, 'G1')).id, 'C1');
-  assert.equal(await personalCalendarFor(c, ghl, 'G2'), null);
-  assert.equal(await personalCalendarFor(c, ghl, 'G3'), null); // two candidates: don't guess
-  assert.equal(await personalCalendarFor({ pool: {} }, ghl, 'G1'), null);
-});
-
 test('isManager covers the manager and admins only', async () => {
   const { isManager } = await import('../lib/service.js');
   const team = { manager: { slackUserId: 'UD' }, admins: ['UT'] };
