@@ -16,7 +16,7 @@ Makes sure someone is always lined up to take a closer's call when the closer ca
 Every request is logged in `swap_requests` (requested, claimed, by whom, how fast, reassignment errors), which gives you the SLA data.
 
 ### How "free" is decided
-For each person, the bot asks GHL for bookable slots on their own calendar (`availabilityCalendarId`) for that user. That already accounts for working hours, existing appointments and blocks. An hour counts only if they're free for the **whole** hour. People are picked to keep the same person on consecutive hours (max 3 in a row), spread hours evenly, then favor whoever has fewer calls that day.
+For each person, the bot reads their **GHL working hours** (the user's Availability schedule; the one attached to the on-call calendar if they have several) and removes everything that makes them busy: appointments on any calendar (on-call shifts excluded) and blocked time, including Google/Outlook busy time GHL syncs in. An hour counts if they're free from the top of the hour for `coverage.minFreeMinutes` (default 45). Someone with no working hours set counts as working all day. GHL's bookable slots are not used: they carry booking-page rules (slot grid, buffers, daily caps) that don't apply to hot-swap. People are picked to keep the same person on consecutive hours (max 3 in a row, relaxed only when nobody else is free), spread hours evenly, then favor whoever has fewer calls that day.
 
 ## Files
 ```
@@ -46,7 +46,7 @@ On-call shifts are appointments on a dedicated GHL calendar (`ghl.onCall.calenda
 ## Who's in the pool
 - **Closers, by list:** with `pool.closerCalendarGroupId: null`, only the people in `pool.include` are in the pool (each with `ghlUserId`, `availabilityCalendarId`, `slackUserId`). Fig & Eagle runs this way while closers are phased in.
 - **Closers, by Slack (Fig & Eagle live):** with `pool.closerCalendarGroupId: null` the pool is exactly who the manager adds with `/hotswap add` and removes with `/hotswap remove`. On add, the app looks in `pool.calendarGroupId` for a calendar whose only team member is that person and reads their free hours from it; with none (or more than one), they count as free whenever they have no call.
-- **Closers, automatically:** every active calendar in the GHL calendar group `pool.closerCalendarGroupId` (Fig & Eagle: *Family Clarity Calls*) is one closer, and their availability is read from that calendar. Onboarding a closer = creating their calendar in that group, which you already do. Deactivating or removing it takes them out.
+- **Closers, automatically:** every active calendar in the GHL calendar group `pool.closerCalendarGroupId` (Fig & Eagle: *Family Clarity Calls*) is one closer, and their availability comes from their GHL working hours (see above). Onboarding a closer = creating their calendar in that group, which you already do. Deactivating or removing it takes them out.
 - **From Slack (manager only):** `/hotswap add @name` adds anyone (e.g. a setter); `/hotswap remove @name` takes someone out and frees their remaining hours. People added without a personal calendar count as available for all coverage hours except where they have appointments. `/hotswap pool` lists everyone.
 - The app keeps the Hot Swap On-Call calendar's team in sync with the pool on every roster run.
 - Slack is matched to GHL by email. If someone's emails differ, map them in `pool.slackUserIds` (`{ "ghlUserId": "SlackUserId" }`).

@@ -1,8 +1,8 @@
 // Orchestration: GHL + Slack + DB. Each exported function is one user-visible action.
 import { coverageHours, headcountFor, dayCoverage } from './config.js';
-import { slotsToIntervals, freeHours } from './availability.js';
+import { freeHours, pickSchedules, workingIntervals, subtractBusy } from './availability.js';
 import { planRoster } from './roster.js';
-import { HOUR, dateKey, nextDateKey, hourStart, hourLabel, formatDay, formatTime, weekdayOf } from './time.js';
+import { HOUR, dateKey, nextDateKey, hourStart, hourLabel, formatDay, formatTime, weekdayOf, zonedToUtc, parseDateKey } from './time.js';
 import { mention } from './slack.js';
 import * as store from './db.js';
 
@@ -71,31 +71,33 @@ async function mapLimit(items, limit, fn) {
   return out;
 }
 
-// For each person: which local hours (of `hours`) they are fully free, plus their call load that day.
+// For each person: which local hours (of `hours`) they can be on call, plus their call load
+// that day. Free = inside their GHL working hours (Availability schedule) and not busy: no
+// appointment on any calendar (on-call shifts excluded) and no blocked time (including
+// Google/Outlook busy time GHL syncs in). Someone with no schedule counts as working all day.
 export async function availability(cfg, ghl, people, day, hours) {
   const tz = cfg.timezone;
   const dayStart = hourStart(day, 0, tz);
-  const dayEnd = hourStart(day, 23, tz) + HOUR;
-  const windowStart = hourStart(day, Math.min(...hours), tz);
-  const windowEnd = hourStart(day, Math.max(...hours), tz) + HOUR;
+  const dayEnd = hourStart(nextDateKey(day), 0, tz);
   const starts = new Map(hours.map((h) => [hourStart(day, h, tz), h]));
+  // Local dates around `day`, so schedules in any timezone are expanded for the whole ET day.
+  const dayKeys = [dateKey(dayStart - 12 * HOUR, 'UTC'), day, nextDateKey(day)];
 
   return mapLimit(people, 4, async (p) => {
     try {
-      if (!p.availabilityCalendarId) {
-        // Added from Slack with no personal calendar: treat as available all coverage hours
-        // except where they already have an appointment.
-        const events = await ghl.userEvents(p.ghlUserId, dayStart, dayEnd);
-        const busy = (ms) => events.some((e) => Date.parse(e.startTime) < ms + HOUR && Date.parse(e.endTime) > ms);
-        const free = new Set([...starts].filter(([ms]) => !busy(ms) && ms + HOUR > Date.now()).map(([, h]) => h));
-        return { ...p, free, load: events.length };
-      }
-      const cal = await ghl.calendar(p.availabilityCalendarId);
-      const slots = await ghl.freeSlots(p.availabilityCalendarId, p.ghlUserId, windowStart, windowEnd, tz);
-      const intervals = slotsToIntervals(slots, cal.slotDuration || 60, cal.slotInterval || cal.slotDuration || 60);
-      const free = new Set(freeHours(intervals, [...starts.keys()], cfg.coverage.minFreeMinutes ?? 45,
-        { now: Date.now(), stepMinutes: cal.slotInterval || cal.slotDuration || 30 }).map((ms) => starts.get(ms)));
-      const load = (await ghl.userEvents(p.ghlUserId, dayStart, dayEnd)).length;
+      const [schedules, events, blocks] = await Promise.all([
+        ghl.userSchedules(p.ghlUserId),
+        ghl.userEvents(p.ghlUserId, dayStart - 12 * HOUR, dayEnd + 12 * HOUR),
+        ghl.blockedSlots(p.ghlUserId, dayStart - 12 * HOUR, dayEnd + 12 * HOUR),
+      ]);
+      const picked = pickSchedules(schedules, cfg.ghl.onCall?.calendarId);
+      const working = picked
+        ? workingIntervals(picked, dayKeys, { zonedToUtc, nextDateKey, weekdayOf, parseDateKey })
+        : [[dayStart, dayEnd]];
+      const busy = [...events, ...blocks].map((e) => [Date.parse(e.startTime), Date.parse(e.endTime)]);
+      const free = new Set(freeHours(subtractBusy(working, busy), [...starts.keys()], cfg.coverage.minFreeMinutes ?? 45,
+        { now: Date.now(), stepMinutes: 5 }).map((ms) => starts.get(ms)));
+      const load = events.filter((e) => Date.parse(e.startTime) >= dayStart && Date.parse(e.startTime) < dayEnd).length;
       return { ...p, free, load };
     } catch (e) {
       console.error(`availability failed for ${p.name}:`, e.message);
@@ -776,24 +778,18 @@ export async function ghlUserForSlack(cfg, { ghl, slack, team }, slackUserId) {
 
 // The person's own calendar in pool.calendarGroupId (or closerCalendarGroupId): a calendar
 // in that group whose only team member is them. Used to read their free hours.
-export async function personalCalendarFor(cfg, ghl, ghlUserId) {
-  const group = cfg.pool.calendarGroupId || cfg.pool.closerCalendarGroupId;
-  if (!group) return null;
-  const mine = (await ghl.calendarsInGroup(group))
-    .filter((c) => (c.teamMembers || []).length === 1 && c.teamMembers[0].userId === ghlUserId);
-  return mine.length === 1 ? mine[0] : null;
-}
-
 export async function addToPool(cfg, ctx, { slackUserId, by }) {
   if (ctx.team.people.some((p) => p.slackUserId === slackUserId)) return { ok: true, message: `<@${slackUserId}> is already in the hot-swap pool.` };
   const { user: u, error } = await ghlUserForSlack(cfg, ctx, slackUserId);
   if (!u) return { ok: false, message: error };
-  const cal = await personalCalendarFor(cfg, ctx.ghl, u.ghlUserId);
-  await store.setPoolOverride({ client: cfg.client, ghlUserId: u.ghlUserId, action: 'add', name: u.name, email: u.email, slackUserId, changedBy: by, availabilityCalendarId: cal?.id || null });
+  await store.setPoolOverride({ client: cfg.client, ghlUserId: u.ghlUserId, action: 'add', name: u.name, email: u.email, slackUserId, changedBy: by });
   await ctx.ghl.setCalendarTeam(cfg.ghl.onCall.calendarId, [...new Set([...ctx.team.people.map((p) => p.ghlUserId), u.ghlUserId])]);
-  const how = cal
-    ? `Their free hours come from "${cal.name}".`
-    : `I couldn't find a calendar of theirs in the closer calendar group, so they count as free every coverage hour they don't have a call.`;
+  const schedules = await ctx.ghl.userSchedules(u.ghlUserId).catch(() => null);
+  const how = schedules?.length
+    ? 'Their free hours are their GHL working hours, minus calls and blocked time.'
+    : schedules
+      ? 'They have no working hours set in GHL, so they count as available all day except during calls and blocked time. Set their hours in GHL to fix that.'
+      : "I couldn't read their GHL working hours just now; I'll try again at the next roster run.";
   return { ok: true, message: `Added <@${slackUserId}> (${u.name}) to the hot-swap pool. ${how} They'll be included from the next roster run.` };
 }
 
@@ -815,7 +811,7 @@ export async function removeFromPool(cfg, ctx, { slackUserId, by }) {
 }
 
 export function describePool(team) {
-  const lines = team.people.map((p) => `• ${p.slackUserId ? `<@${p.slackUserId}>` : p.name} (${p.role}${p.availabilityCalendarId ? '' : ', no calendar'})`);
+  const lines = team.people.map((p) => `• ${p.slackUserId ? `<@${p.slackUserId}>` : p.name} (${p.role})`);
   return `Hot-swap pool (${team.people.length}):\n${lines.join('\n')}`;
 }
 

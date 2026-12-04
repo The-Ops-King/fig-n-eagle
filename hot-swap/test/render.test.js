@@ -13,7 +13,8 @@ const team = {
 test('plan render: tags people, flags gaps and short hours, tags manager', () => {
   const day = '2026-11-25';
   const byHour = new Map([[8, [{ ghl_user_id: 'g1' }]], [14, [{ ghl_user_id: 'g2' }]]]);
-  const { text, blocks } = renderRoster(cfg, team, day, byHour, { phase: 'plan', now: hourStart(day, 0, cfg.timezone), hours: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20] });
+  const twoAt2 = { ...cfg, coverage: { ...cfg.coverage, headcount: { default: 1, byHour: { 14: 2 } } } };
+  const { text, blocks } = renderRoster(twoAt2, team, day, byHour, { phase: 'plan', now: hourStart(day, 0, cfg.timezone), hours: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20] });
   const body = blocks[1].text.text;
   assert.match(text, /^Tomorrow's hot-swap plan/);
   assert.match(body, /\*8 AM\*: \*Kad A\*/); // plan: names only, no tag
