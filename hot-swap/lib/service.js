@@ -2,7 +2,7 @@
 import { coverageHours, headcountFor, dayCoverage } from './config.js';
 import { freeHours, pickSchedules, workingIntervals, subtractBusy } from './availability.js';
 import { planRoster } from './roster.js';
-import { HOUR, dateKey, nextDateKey, hourStart, hourLabel, formatDay, formatTime, weekdayOf, zonedToUtc, parseDateKey } from './time.js';
+import { HOUR, addDays, dateKey, nextDateKey, hourStart, hourLabel, formatDay, formatTime, weekdayOf, zonedToUtc, parseDateKey } from './time.js';
 import { mention } from './slack.js';
 import * as store from './db.js';
 
@@ -134,24 +134,61 @@ export async function buildRoster(cfg, { ghl, team, day, apply, now = Date.now()
   if (!hours.length) return { day, hours, assignments: new Map(), gaps: [], errors: [] };
 
   const repairErrors = apply ? await repairSlots(cfg, ghl, team, day) : [];
+  if (apply) repairErrors.push(...await trimOverstaffed(cfg, ghl, team, day));
   const existing = apply ? await store.activeSlots(cfg.client, day) : [];
+  // Hours people took or were given, and hours already under way, stay put. Future auto picks
+  // are only a preference: the planner keeps them unless the day can be spread more evenly
+  // (or the person is no longer free), so a rebuild can rebalance.
   const locked = new Map();
-  for (const s of existing) locked.set(s.hour, [...(locked.get(s.hour) || []), s.ghl_user_id]);
+  const current = new Map();
+  const autoSlot = new Map();
+  for (const s of existing) {
+    const started = hourStart(day, s.hour, cfg.timezone) <= now;
+    const into = s.source === 'auto' && !started ? current : locked;
+    into.set(s.hour, [...(into.get(s.hour) || []), s.ghl_user_id]);
+    if (into === current) autoSlot.set(`${s.hour}|${s.ghl_user_id}`, s);
+  }
 
-  const avail = await availability(cfg, ghl, team.people, day, hours);
+  const [avail, recent] = await Promise.all([
+    availability(cfg, ghl, team.people, day, hours),
+    recentHours(cfg, day),
+  ]);
+  // If we couldn't read someone's calendar, don't move them off hours they already have.
+  for (const p of avail.filter((x) => x.error)) {
+    for (const [hour, ids] of current) {
+      if (!ids.includes(p.id)) continue;
+      current.set(hour, ids.filter((id) => id !== p.id));
+      locked.set(hour, [...(locked.get(hour) || []), p.id]);
+      autoSlot.delete(`${hour}|${p.id}`);
+    }
+  }
   const plan = planRoster({
     hours,
-    people: avail,
+    people: avail.map((p) => ({ ...p, recent: recent.get(p.id) || 0 })),
     headcount: (h) => headcountFor(cfg, h),
     maxConsecutive: cfg.coverage.maxConsecutiveHours ?? 3,
     locked,
+    current,
   });
 
   const errors = [...repairErrors, ...avail.filter((p) => p.error).map((p) => `${p.name}: ${p.error}`)];
   if (apply) {
+    // Release auto picks the new plan moved to someone else, then book the new picks. If a
+    // release fails, that hour keeps its old person and gets no new one (never two at once).
+    const stuck = new Set();
+    for (const slot of autoSlot.values()) {
+      if ((plan.assignments.get(slot.hour) || []).includes(slot.ghl_user_id)) continue;
+      try {
+        if (slot.block_event_id) await ghl.deleteEvent(slot.block_event_id);
+        await store.releaseSlot(slot.id);
+      } catch (e) {
+        stuck.add(slot.hour);
+        errors.push(`${team.byId.get(slot.ghl_user_id)?.name || slot.ghl_user_id} ${hourLabel(slot.hour)}: ${e.message}`);
+      }
+    }
     for (const [hour, ids] of plan.assignments) {
       for (const id of ids) {
-        if ((locked.get(hour) || []).includes(id)) continue;
+        if (stuck.has(hour) || (locked.get(hour) || []).includes(id) || autoSlot.has(`${hour}|${id}`)) continue;
         try {
           await assignHour(cfg, ghl, { day, hour, ghlUserId: id, source: 'auto', team });
         } catch (e) {
@@ -161,6 +198,17 @@ export async function buildRoster(cfg, { ghl, team, day, apply, now = Date.now()
     }
   }
   return { day, hours, ...plan, errors };
+}
+
+// On-call hours each person had over the previous week, so round robin carries across days.
+async function recentHours(cfg, day) {
+  const out = new Map();
+  const rows = await store.slotsBetween(cfg.client, addDays(day, -7), addDays(day, -1)).catch((e) => {
+    console.error('recent hours', e.message);
+    return [];
+  });
+  for (const r of rows) if (r.status === 'active') out.set(r.ghl_user_id, (out.get(r.ghl_user_id) || 0) + 1);
+  return out;
 }
 
 // "(Tyler) Hot Swap On-Call". First name, skipping a leading initial ("J Tyler Ray" -> "Tyler").
@@ -173,6 +221,34 @@ export function shortName(p) {
 function onCallTitle(cfg, team, ghlUserId) {
   const who = shortName(team.byId.get(ghlUserId));
   return who ? `(${who}) ${cfg.blockTitle}` : cfg.blockTitle;
+}
+
+// An hour with more people on call than its headcount (e.g. headcount was lowered after the
+// plan was built): keep the people who chose or were given the hour over auto picks, then
+// the earliest, and release the rest (on-call appointment deleted).
+export function extraSlots(slots, headcount) {
+  return [...slots]
+    .sort((a, b) => ((a.source === 'auto') - (b.source === 'auto')) || (Number(a.id) - Number(b.id)))
+    .slice(headcount);
+}
+
+async function trimOverstaffed(cfg, ghl, team, day) {
+  const errors = [];
+  const byHour = new Map();
+  for (const s of await store.activeSlots(cfg.client, day)) byHour.set(s.hour, [...(byHour.get(s.hour) || []), s]);
+  for (const [hour, slots] of byHour) {
+    if (hourStart(day, hour, cfg.timezone) + HOUR <= Date.now()) continue;
+    const extra = extraSlots(slots, headcountFor(cfg, hour));
+    for (const slot of extra) {
+      try {
+        if (slot.block_event_id) await ghl.deleteEvent(slot.block_event_id);
+        await store.releaseSlot(slot.id);
+      } catch (e) {
+        errors.push(`${team.byId.get(slot.ghl_user_id)?.name || slot.ghl_user_id} ${hourLabel(hour)}: ${e.message}`);
+      }
+    }
+  }
+  return errors;
 }
 
 // Make sure every assigned hour really has an on-call appointment in GHL:
@@ -288,7 +364,8 @@ export async function upsertMessage(cfg, slack, prev, text, blocks, replacement 
 
 // Night before (phase 'plan') and morning (phase 'confirm'):
 // build/extend the roster, block hours in GHL, post a fresh roster message, DM the manager gaps.
-// Re-running keeps existing assignments and only fills holes, so the morning run picks up
+// Re-running keeps what people took or were given, fills holes, and rebalances future auto
+// picks only where that spreads the day more evenly, so the morning run picks up
 // anyone who became free overnight.
 // fresh=true (scheduled runs): always post a new message. fresh=false (manual re-run):
 // edit today's existing message in place if there is one.
