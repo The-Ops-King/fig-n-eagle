@@ -65,3 +65,11 @@ test('coverage beats the consecutive-hours limit when nobody else is free', () =
   assert.equal(seq.every(Boolean), true);
   assert.deepEqual(r.gaps, []);
 });
+
+test('extraSlots keeps volunteers over auto picks, then the earliest', async () => {
+  const { extraSlots } = await import('../lib/service.js');
+  const slots = [{ id: 5, source: 'auto' }, { id: 7, source: 'volunteer' }, { id: 3, source: 'auto' }];
+  assert.deepEqual(extraSlots(slots, 1).map((s) => s.id), [3, 5]);
+  assert.deepEqual(extraSlots(slots, 2).map((s) => s.id), [5]);
+  assert.deepEqual(extraSlots(slots.slice(0, 1), 1), []);
+});

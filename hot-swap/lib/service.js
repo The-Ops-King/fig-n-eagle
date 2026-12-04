@@ -134,6 +134,7 @@ export async function buildRoster(cfg, { ghl, team, day, apply, now = Date.now()
   if (!hours.length) return { day, hours, assignments: new Map(), gaps: [], errors: [] };
 
   const repairErrors = apply ? await repairSlots(cfg, ghl, team, day) : [];
+  if (apply) repairErrors.push(...await trimOverstaffed(cfg, ghl, team, day));
   const existing = apply ? await store.activeSlots(cfg.client, day) : [];
   const locked = new Map();
   for (const s of existing) locked.set(s.hour, [...(locked.get(s.hour) || []), s.ghl_user_id]);
@@ -173,6 +174,34 @@ export function shortName(p) {
 function onCallTitle(cfg, team, ghlUserId) {
   const who = shortName(team.byId.get(ghlUserId));
   return who ? `(${who}) ${cfg.blockTitle}` : cfg.blockTitle;
+}
+
+// An hour with more people on call than its headcount (e.g. headcount was lowered after the
+// plan was built): keep the people who chose or were given the hour over auto picks, then
+// the earliest, and release the rest (on-call appointment deleted).
+export function extraSlots(slots, headcount) {
+  return [...slots]
+    .sort((a, b) => ((a.source === 'auto') - (b.source === 'auto')) || (Number(a.id) - Number(b.id)))
+    .slice(headcount);
+}
+
+async function trimOverstaffed(cfg, ghl, team, day) {
+  const errors = [];
+  const byHour = new Map();
+  for (const s of await store.activeSlots(cfg.client, day)) byHour.set(s.hour, [...(byHour.get(s.hour) || []), s]);
+  for (const [hour, slots] of byHour) {
+    if (hourStart(day, hour, cfg.timezone) + HOUR <= Date.now()) continue;
+    const extra = extraSlots(slots, headcountFor(cfg, hour));
+    for (const slot of extra) {
+      try {
+        if (slot.block_event_id) await ghl.deleteEvent(slot.block_event_id);
+        await store.releaseSlot(slot.id);
+      } catch (e) {
+        errors.push(`${team.byId.get(slot.ghl_user_id)?.name || slot.ghl_user_id} ${hourLabel(hour)}: ${e.message}`);
+      }
+    }
+  }
+  return errors;
 }
 
 // Make sure every assigned hour really has an on-call appointment in GHL:
