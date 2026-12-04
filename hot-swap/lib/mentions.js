@@ -7,6 +7,9 @@
 
 const ESCAPED = /<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/;
 
+// "as their-ghl@email.com" after a name (Slack may wrap it as <mailto:a@b.com|a@b.com>).
+export const AS_EMAIL = /\bas\s+<?(?:mailto:)?([^\s|<>]+@[^\s|<>]+)(?:\|[^>]*)?>?/i;
+
 const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ').trim();
 
 // The name the person typed, with the leading "@" and any extra words removed.
@@ -30,8 +33,8 @@ const firstWords = (u) => {
 
 const describe = (u) => u.real_name || u.profile?.real_name || u.profile?.display_name || u.name;
 
-// Match a typed name against Slack users. Exact name first (handle, display
-// name or full name), then first name. Returns { id }, { error: 'none' | 'not_found' }
+// Match a typed name against Slack users. Exact handle first, then exact display or full
+// name, then first name. Returns { id }, { error: 'none' | 'not_found' }
 // or { error: 'ambiguous', candidates }.
 export function matchUser(users, typed) {
   const q = norm(typed);
@@ -43,7 +46,10 @@ export function matchUser(users, typed) {
     if (unique.length > 1) return { error: 'ambiguous', candidates: unique, names: unique.map(describe) };
     return null;
   };
-  return pick(people.filter((u) => labels(u).includes(q)))
+  // A Slack handle is unique, so typing someone's exact handle picks them even when another
+  // person's display name is the same word (@vince vs. "Vince" whose handle is vince939).
+  return pick(people.filter((u) => norm(u.name) === q))
+    || pick(people.filter((u) => labels(u).includes(q)))
     || pick(people.filter((u) => firstWords(u).includes(q)))
     || { error: 'not_found' };
 }

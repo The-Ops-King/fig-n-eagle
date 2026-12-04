@@ -2,7 +2,7 @@
 //   /hotswap          open the request modal (anyone)
 //   /hotswap today      build/refresh TODAY's roster now (manager only; alias: roster)
 //   /hotswap tomorrow   build/refresh TOMORROW's plan now (manager only; alias: plan)
-//   /hotswap add @name | remove @name   change the pool (manager only)
+//   /hotswap add @name [as ghl@email] | remove @name   change the pool (manager only)
 //   /hotswap pool       list who's in the pool
 //   /hotswap dates      coverage exceptions by date / weekday (manager only)
 //   /hotswap insights [days]   coverage + swap stats (manager only)
@@ -14,7 +14,7 @@ import { verifySlackSignature } from '../../lib/slack.js';
 import { baseContext, context, resetTeamCache } from '../../lib/context.js';
 import { dateKey, nextDateKey, formatDay } from '../../lib/time.js';
 import * as svc from '../../lib/service.js';
-import { resolveUser } from '../../lib/mentions.js';
+import { resolveUser, AS_EMAIL } from '../../lib/mentions.js';
 import { loadingView, messageView, requestView, datesView } from '../../lib/views.js';
 
 const HELP = [
@@ -32,7 +32,7 @@ const HELP = [
   '',
   '*Manager*',
   '• `/hotswap today` / `/hotswap tomorrow`: build or refresh the roster now (fills open hours, keeps existing assignments).',
-  '• `/hotswap add @name` / `/hotswap remove @name`: add someone to the pool (e.g. a setter) or take them out (frees their hours).',
+  '• `/hotswap add @name` / `/hotswap remove @name`: add someone to the pool (e.g. a setter) or take them out (frees their hours). If their Slack email isn\'t their GHL email: `/hotswap add @name as their-ghl@email.com`.',
   '• `/hotswap insights` (or `/hotswap insights 30`): coverage, swap and claim stats for the last 7 (or N) days.',
   '• `/hotswap assign @name 3pm` (add `tomorrow` for tomorrow): put someone on call for an hour. On a hot-swap request, use *Manager: assign to…* to give the call to someone.',
   '• `/hotswap dates`: turn coverage off or change the hours for a date (holidays) or every week on a weekday (weekends).',
@@ -170,14 +170,18 @@ export async function POST(request) {
       if (sub === 'pool') return followUp(responseUrl, svc.describePool(ctx.team));
       if (!svc.isManager(ctx.team, user)) return followUp(responseUrl, `Only ${ctx.team.manager.name} can change the pool.`);
       // Escaped <@U123> when Slack sends one, otherwise the plain @name is matched to a Slack user.
+      // "/hotswap add @name as their-ghl@email.com" links a Slack user whose Slack email isn't
+      // their GHL email. Slack may send the address as <mailto:a@b.com|a@b.com>.
+      const ghlEmail = sub === 'add' ? text.match(AS_EMAIL)?.[1] : undefined;
       const who = await resolveUser(text, base.slack, `Usage: \`/hotswap ${sub} @name\``, {
+        strip: [AS_EMAIL],
         // remove: someone in the pool. add: someone not in it who has a GHL user.
         prefer: sub === 'remove' ? (u) => inPool(ctx, u) : async (u) => !inPool(ctx, u) && !!(await base.ghl.userByEmail(u.profile?.email)),
       });
       if (!who.id) return followUp(responseUrl, who.message);
       const target = who.id;
       const r = sub === 'add'
-        ? await svc.addToPool(base.cfg, ctx, { slackUserId: target, by: user })
+        ? await svc.addToPool(base.cfg, ctx, { slackUserId: target, by: user, ghlEmail })
         : await svc.removeFromPool(base.cfg, ctx, { slackUserId: target, by: user });
       resetTeamCache();
       return followUp(responseUrl, r.message);
