@@ -960,15 +960,20 @@ export function describePool(team) {
 // ---------- hot swap requests ----------
 
 // Upcoming appointments the requester could hand off (next 12h).
+// Appointments the requester can hand off in the next 12 hours: their own, or everyone's for
+// a manager. Returns { appointments, notInPool } so someone the app can't match to a pool
+// member is told that, instead of "no appointments".
 export async function handoffCandidates(cfg, { ghl, team, slack, slackUserId, now = Date.now() }) {
+  const manager = isManager(team, slackUserId);
   const me = await personForSlackUser(team, slack, slackUserId);
-  const owners = isManager(team, slackUserId) ? team.people : me ? [me] : [];
+  if (!me && !manager) return { appointments: [], notInPool: true };
+  const owners = manager ? team.people : [me];
   const out = [];
   for (const p of owners) {
     const events = await ghl.userEvents(p.ghlUserId, now - 15 * 60_000, now + 12 * HOUR);
     for (const e of events) out.push({ ...e, ownerName: p.name });
   }
-  return out.sort((a, b) => Date.parse(a.startTime) - Date.parse(b.startTime)).slice(0, 25);
+  return { appointments: out.sort((a, b) => Date.parse(a.startTime) - Date.parse(b.startTime)).slice(0, 25), notInPool: false };
 }
 
 function requestBlocks(cfg, team, req, { onCall, headline, done }) {

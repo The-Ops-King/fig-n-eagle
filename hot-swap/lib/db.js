@@ -103,6 +103,13 @@ export async function getRequest(id) {
   return rows[0] || null;
 }
 
+// Changes whenever /hotswap add or remove runs, so every server instance can tell its cached
+// team is out of date.
+export async function poolVersion(client) {
+  const [r] = await db()`SELECT count(*)::int AS n, max(changed_at)::text AS at FROM pool_overrides WHERE client = ${client}`;
+  return `${r?.n || 0}|${r?.at || ''}`;
+}
+
 export async function poolOverrides(client) {
   return db()`SELECT * FROM pool_overrides WHERE client = ${client}`;
 }

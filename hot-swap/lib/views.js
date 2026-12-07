@@ -19,7 +19,10 @@ export function messageView(title, text) {
   };
 }
 
-export function requestView(cfg, appointments) {
+export function requestView(cfg, { appointments, notInPool }) {
+  if (notInPool) {
+    return messageView('Request a hot swap', "You're not in the hot-swap pool yet (this Slack account isn't linked to a GHL user in the pool), so I can't see your appointments. Ask your manager to add you.");
+  }
   if (!appointments.length) {
     return messageView('Request a hot swap', "You don't have any appointments in the next 12 hours.");
   }
