@@ -46,7 +46,9 @@
     "headcount": {
       "default": 1
     },
-    "maxConsecutiveHours": 3
+    "maxConsecutiveHours": 3,
+    "maxHoursPerDay": 1,
+    "planDays": 7
   },
   "schedule": {
     "planHour": 18,

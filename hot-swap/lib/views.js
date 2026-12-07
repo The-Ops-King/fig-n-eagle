@@ -145,7 +145,7 @@ export function datesView(upcoming, initialDay) {
   };
 }
 
-function formatDayShort(key) {
+export function formatDayShort(key) {
   const [y, m, d] = key.split('-').map(Number);
   return new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' }).format(new Date(Date.UTC(y, m - 1, d)));
 }

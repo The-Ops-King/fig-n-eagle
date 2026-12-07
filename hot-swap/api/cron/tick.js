@@ -1,7 +1,8 @@
 // Runs hourly (vercel.json). Acts only at the configured local hours, so it stays correct
 // across daylight-saving changes and each client can pick its own times:
-//   schedule.planHour    (default 18): plan TOMORROW, block hours in GHL, post plan, DM manager
-//   schedule.confirmHour (default 7):  re-check TODAY, fill new openings, post today's roster
+//   schedule.planHour    (default 18): plan the week from TOMORROW (coverage.planDays), block
+//                                       hours in GHL, post tomorrow's plan, DM manager
+//   schedule.confirmHour (default 7):  re-check the week from TODAY, fill new openings, post today's roster
 //   schedule.escalateHour (default 21): DM the manager tomorrow's hours nobody has picked up
 //
 // Manual run (testing):  GET /api/cron/tick?phase=plan|confirm[&day=YYYY-MM-DD]

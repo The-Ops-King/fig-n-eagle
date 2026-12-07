@@ -1,9 +1,10 @@
 // Orchestration: GHL + Slack + DB. Each exported function is one user-visible action.
 import { coverageHours, headcountFor, dayCoverage } from './config.js';
 import { freeHours, pickSchedules, workingIntervals, subtractBusy } from './availability.js';
-import { planRoster } from './roster.js';
+import { planWeek } from './roster.js';
 import { HOUR, addDays, dateKey, nextDateKey, hourStart, hourLabel, formatDay, formatTime, weekdayOf, zonedToUtc, parseDateKey } from './time.js';
 import { mention } from './slack.js';
+import { formatDayShort } from './views.js';
 import * as store from './db.js';
 
 // ---------- people ----------
@@ -73,39 +74,61 @@ async function mapLimit(items, limit, fn) {
   return out;
 }
 
-// For each person: which local hours (of `hours`) they can be on call, plus their call load
-// that day. Free = inside their GHL working hours (Availability schedule) and not busy: no
-// appointment on any calendar (on-call shifts excluded) and no blocked time (including
-// Google/Outlook busy time GHL syncs in). Someone with no schedule counts as working all day.
-export async function availability(cfg, ghl, people, day, hours) {
+// For each person: which local hours they can be on call, plus their call load that day.
+// Free = inside their GHL working hours (Availability schedule) and not busy: no appointment
+// on any calendar (on-call shifts excluded) and no blocked time (including Google/Outlook busy
+// time GHL syncs in). Someone with no schedule counts as working all day.
+//
+// availabilityRange: several days in one pass (one schedule/events/blocks read per person).
+//   days: [{ day, hours }]  ->  people with byDay: Map<day, { free, load }> and open (their
+//   working hours across those days; coverage hours when they have no schedule).
+export async function availabilityRange(cfg, ghl, people, days) {
   const tz = cfg.timezone;
-  const dayStart = hourStart(day, 0, tz);
-  const dayEnd = hourStart(nextDateKey(day), 0, tz);
-  const starts = new Map(hours.map((h) => [hourStart(day, h, tz), h]));
-  // Local dates around `day`, so schedules in any timezone are expanded for the whole ET day.
-  const dayKeys = [dateKey(dayStart - 12 * HOUR, 'UTC'), day, nextDateKey(day)];
+  if (!days.length) return people.map((p) => ({ ...p, byDay: new Map(), open: 0 }));
+  const bounds = days.map(({ day }) => [hourStart(day, 0, tz), hourStart(nextDateKey(day), 0, tz)]);
+  const from = bounds[0][0];
+  const to = bounds[bounds.length - 1][1];
+  // Local dates around the window, so schedules in any timezone are expanded for every ET day.
+  const dayKeys = [dateKey(from - 12 * HOUR, 'UTC'), ...days.map((d) => d.day), nextDateKey(days[days.length - 1].day)];
 
   return mapLimit(people, 4, async (p) => {
     try {
       const [schedules, events, blocks] = await Promise.all([
         ghl.userSchedules(p.ghlUserId),
-        ghl.userEvents(p.ghlUserId, dayStart - 12 * HOUR, dayEnd + 12 * HOUR),
-        ghl.blockedSlots(p.ghlUserId, dayStart - 12 * HOUR, dayEnd + 12 * HOUR),
+        ghl.userEvents(p.ghlUserId, from - 12 * HOUR, to + 12 * HOUR),
+        ghl.blockedSlots(p.ghlUserId, from - 12 * HOUR, to + 12 * HOUR),
       ]);
       const picked = pickSchedules(schedules, cfg.ghl.onCall?.calendarId);
       const working = picked
-        ? workingIntervals(picked, dayKeys, { zonedToUtc, nextDateKey, weekdayOf, parseDateKey })
-        : [[dayStart, dayEnd]];
+        ? workingIntervals(picked, [...new Set(dayKeys)], { zonedToUtc, nextDateKey, weekdayOf, parseDateKey })
+        : bounds;
       const busy = [...events, ...blocks].map((e) => [Date.parse(e.startTime), Date.parse(e.endTime)]);
-      const free = new Set(freeHours(subtractBusy(working, busy), [...starts.keys()], cfg.coverage.minFreeMinutes ?? 45,
-        { now: Date.now(), stepMinutes: 5 }).map((ms) => starts.get(ms)));
-      const load = events.filter((e) => Date.parse(e.startTime) >= dayStart && Date.parse(e.startTime) < dayEnd).length;
-      return { ...p, free, load };
+      const freeTime = subtractBusy(working, busy);
+      const byDay = new Map();
+      let openMs = 0;
+      days.forEach(({ day, hours }, i) => {
+        const [dayStart, dayEnd] = bounds[i];
+        const starts = new Map(hours.map((h) => [hourStart(day, h, tz), h]));
+        const free = new Set(freeHours(freeTime, [...starts.keys()], cfg.coverage.minFreeMinutes ?? 45,
+          { now: Date.now(), stepMinutes: 5 }).map((ms) => starts.get(ms)));
+        const load = events.filter((e) => Date.parse(e.startTime) >= dayStart && Date.parse(e.startTime) < dayEnd).length;
+        byDay.set(day, { free, load });
+        openMs += picked
+          ? working.reduce((n, [a, b]) => n + Math.max(0, Math.min(b, dayEnd) - Math.max(a, dayStart)), 0)
+          : hours.length * HOUR;
+      });
+      return { ...p, byDay, open: openMs / HOUR };
     } catch (e) {
       console.error(`availability failed for ${p.name}:`, e.message);
-      return { ...p, free: new Set(), load: 0, error: e.message };
+      return { ...p, byDay: new Map(days.map(({ day }) => [day, { free: new Set(), load: 0 }])), open: 0, error: e.message };
     }
   });
+}
+
+// One day, as { ...person, free, load }.
+export async function availability(cfg, ghl, people, day, hours) {
+  return (await availabilityRange(cfg, ghl, people, [{ day, hours }]))
+    .map(({ byDay, open, ...p }) => ({ ...p, ...byDay.get(day) }));
 }
 
 // Hours still worth covering: configured window, skip the day if not a coverage day,
@@ -129,77 +152,98 @@ export async function hoursToCover(cfg, day, now = Date.now(), rules) {
 
 // ---------- roster ----------
 
-// Plan (and optionally apply) the roster for `day`.
-// apply=false: preview only (evening gap check). apply=true: create GHL blocks + DB rows.
-export async function buildRoster(cfg, { ghl, team, day, apply, now = Date.now() }) {
-  const hours = await hoursToCover(cfg, day, now);
-  if (!hours.length) return { day, hours, assignments: new Map(), gaps: [], errors: [] };
+// Days the planner looks at, starting with `day` (coverage.planDays, default 7).
+export function planDays(cfg, day) {
+  const n = Math.max(1, Math.min(14, cfg.coverage.planDays ?? 7));
+  return Array.from({ length: n }, (_, i) => addDays(day, i));
+}
 
-  const repairErrors = apply ? await repairSlots(cfg, ghl, team, day) : [];
-  if (apply) repairErrors.push(...await trimOverstaffed(cfg, ghl, team, day));
-  const existing = apply ? await store.activeSlots(cfg.client, day) : [];
-  // Hours people took or were given, and hours already under way, stay put. Future auto picks
-  // are only a preference: the planner keeps them unless the day can be spread more evenly
-  // (or the person is no longer free), so a rebuild can rebalance.
-  const locked = new Map();
-  const current = new Map();
-  const autoSlot = new Map();
-  for (const s of existing) {
-    const started = hourStart(day, s.hour, cfg.timezone) <= now;
-    const into = s.source === 'auto' && !started ? current : locked;
-    into.set(s.hour, [...(into.get(s.hour) || []), s.ghl_user_id]);
-    if (into === current) autoSlot.set(`${s.hour}|${s.ghl_user_id}`, s);
+// Plan (and optionally apply) the roster for `day` and the days after it (the week ahead), so
+// closers get their hours before calls fill their calendars. Returns `day`'s result plus
+// `week`: Map<day, { hours, assignments, gaps }> for every planned day.
+// apply=false: preview only (evening gap check). apply=true: create GHL on-call appointments
+// + DB rows, release auto picks the new plan moved, trim overstaffed hours.
+export async function buildRoster(cfg, { ghl, team, day, apply, now = Date.now(), days }) {
+  const rules = await loadRules(cfg);
+  const keys = days || planDays(cfg, day);
+  const plannedDays = [];
+  const errors = [];
+  for (const key of keys) {
+    const hours = await hoursToCover(cfg, key, now, rules);
+    if (apply) {
+      errors.push(...await repairSlots(cfg, ghl, team, key));
+      errors.push(...await trimOverstaffed(cfg, ghl, team, key));
+    }
+    const existing = apply ? await store.activeSlots(cfg.client, key) : [];
+    // Hours people took or were given, and hours under way or over, stay put (and count toward
+    // that person's totals). Future auto picks are only a preference: the planner keeps them
+    // unless the week can be shared out more fairly or the person is no longer free.
+    const locked = new Map();
+    const current = new Map();
+    const autoSlot = new Map();
+    for (const s of existing) {
+      const started = hourStart(key, s.hour, cfg.timezone) <= now;
+      const into = s.source === 'auto' && !started && hours.includes(s.hour) ? current : locked;
+      into.set(s.hour, [...(into.get(s.hour) || []), s.ghl_user_id]);
+      if (into === current) autoSlot.set(`${s.hour}|${s.ghl_user_id}`, s);
+    }
+    plannedDays.push({ key, hours, headcount: (h) => headcountFor(cfg, h), locked, current, autoSlot });
   }
 
   const [avail, recent] = await Promise.all([
-    availability(cfg, ghl, team.people, day, hours),
-    recentHours(cfg, day),
+    availabilityRange(cfg, ghl, team.people, plannedDays.map((d) => ({ day: d.key, hours: d.hours }))),
+    recentHours(cfg, keys[0]),
   ]);
   // If we couldn't read someone's calendar, don't move them off hours they already have.
   for (const p of avail.filter((x) => x.error)) {
-    for (const [hour, ids] of current) {
-      if (!ids.includes(p.id)) continue;
-      current.set(hour, ids.filter((id) => id !== p.id));
-      locked.set(hour, [...(locked.get(hour) || []), p.id]);
-      autoSlot.delete(`${hour}|${p.id}`);
-    }
-  }
-  const plan = planRoster({
-    hours,
-    people: avail.map((p) => ({ ...p, recent: recent.get(p.id) || 0 })),
-    headcount: (h) => headcountFor(cfg, h),
-    maxConsecutive: cfg.coverage.maxConsecutiveHours ?? 3,
-    locked,
-    current,
-  });
-
-  const errors = [...repairErrors, ...avail.filter((p) => p.error).map((p) => `${p.name}: ${p.error}`)];
-  if (apply) {
-    // Release auto picks the new plan moved to someone else, then book the new picks. If a
-    // release fails, that hour keeps its old person and gets no new one (never two at once).
-    const stuck = new Set();
-    for (const slot of autoSlot.values()) {
-      if ((plan.assignments.get(slot.hour) || []).includes(slot.ghl_user_id)) continue;
-      try {
-        if (slot.block_event_id) await ghl.deleteEvent(slot.block_event_id);
-        await store.releaseSlot(slot.id);
-      } catch (e) {
-        stuck.add(slot.hour);
-        errors.push(`${team.byId.get(slot.ghl_user_id)?.name || slot.ghl_user_id} ${hourLabel(slot.hour)}: ${e.message}`);
+    for (const d of plannedDays) {
+      for (const [hour, ids] of d.current) {
+        if (!ids.includes(p.id)) continue;
+        d.current.set(hour, ids.filter((id) => id !== p.id));
+        d.locked.set(hour, [...(d.locked.get(hour) || []), p.id]);
+        d.autoSlot.delete(`${hour}|${p.id}`);
       }
     }
-    for (const [hour, ids] of plan.assignments) {
-      for (const id of ids) {
-        if (stuck.has(hour) || (locked.get(hour) || []).includes(id) || autoSlot.has(`${hour}|${id}`)) continue;
+  }
+  errors.push(...avail.filter((p) => p.error).map((p) => `${p.name}: ${p.error}`));
+  const plan = planWeek({
+    days: plannedDays,
+    people: avail.map((p) => ({ ...p, recent: recent.get(p.id) || 0 })),
+    maxPerDay: cfg.coverage.maxHoursPerDay ?? Infinity,
+    maxConsecutive: cfg.coverage.maxConsecutiveHours ?? 3,
+  });
+
+  if (apply) {
+    for (const d of plannedDays) {
+      const { assignments } = plan.get(d.key);
+      // Release auto picks the new plan moved to someone else, then book the new picks. If a
+      // release fails, that hour keeps its old person and gets no new one (never two at once).
+      const stuck = new Set();
+      for (const slot of d.autoSlot.values()) {
+        if ((assignments.get(slot.hour) || []).includes(slot.ghl_user_id)) continue;
         try {
-          await assignHour(cfg, ghl, { day, hour, ghlUserId: id, source: 'auto', team });
+          if (slot.block_event_id) await ghl.deleteEvent(slot.block_event_id);
+          await store.releaseSlot(slot.id);
         } catch (e) {
-          errors.push(`${team.byId.get(id)?.name} ${hourLabel(hour)}: ${e.message}`);
+          stuck.add(slot.hour);
+          errors.push(`${team.byId.get(slot.ghl_user_id)?.name || slot.ghl_user_id} ${formatDayShort(d.key)} ${hourLabel(slot.hour)}: ${e.message}`);
+        }
+      }
+      for (const [hour, ids] of assignments) {
+        for (const id of ids) {
+          if (stuck.has(hour) || (d.locked.get(hour) || []).includes(id) || d.autoSlot.has(`${hour}|${id}`)) continue;
+          try {
+            await assignHour(cfg, ghl, { day: d.key, hour, ghlUserId: id, source: 'auto', team });
+          } catch (e) {
+            errors.push(`${team.byId.get(id)?.name} ${formatDayShort(d.key)} ${hourLabel(hour)}: ${e.message}`);
+          }
         }
       }
     }
   }
-  return { day, hours, ...plan, errors };
+  const week = new Map(plannedDays.map((d) => [d.key, { hours: d.hours, ...plan.get(d.key) }]));
+  const first = week.get(day) || { hours: [], assignments: new Map(), gaps: [] };
+  return { day, ...first, week, errors };
 }
 
 // On-call hours each person had over the previous week, so round robin carries across days.
