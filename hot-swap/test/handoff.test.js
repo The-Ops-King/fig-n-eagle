@@ -13,14 +13,30 @@ const cfg = { timezone: 'America/New_York' };
 
 test('a pool member sees their own call', async () => {
   const r = await handoffCandidates(cfg, { ghl, team, slack, slackUserId: 'U0BRW6H31SB', now: Date.parse('2026-12-07T13:29:00-05:00') });
-  assert.equal(r.notInPool, false);
   assert.deepEqual(r.appointments.map((a) => a.title), ['Shalini Gupta']);
 });
 
-test('someone the app cannot match to the pool is told so, not "no appointments"', async () => {
-  // Sandy's other Slack account (@sandy, sandy@figandeagle.com) isn't linked to her GHL user.
-  const r = await handoffCandidates(cfg, { ghl, team, slack, slackUserId: 'U0B206V26AW' });
-  assert.deepEqual(r, { appointments: [], notInPool: true });
-  assert.match(JSON.stringify(requestView(cfg, r)), /not in the hot-swap pool/);
-  assert.match(JSON.stringify(requestView(cfg, { appointments: [], notInPool: false })), /don't have any appointments/);
+test('anyone can request: a closer outside the pool is found by Slack email', async () => {
+  const kad = { id: 'KAD', name: 'Kad Smith', email: 'kad@figandeagle.com' };
+  const g = { ...ghl, userByEmail: async (e) => (e === kad.email ? kad : null),
+    userEvents: async (id) => (id === 'KAD' ? [{ ...call, id: 'k1', title: 'Kad call' }] : []) };
+  const s = { emailByUserId: async () => 'kad@figandeagle.com' };
+  const r = await handoffCandidates(cfg, { ghl: g, team, slack: s, slackUserId: 'UKAD' });
+  assert.deepEqual(r.appointments.map((a) => [a.title, a.ownerName]), [['Kad call', 'Kad Smith']]);
+});
+
+test('no GHL user for the Slack email: says so, with the email, not "no appointments"', async () => {
+  // Sandy's other Slack account (@sandy, sandy@figandeagle.com) has no GHL user.
+  const g = { ...ghl, userByEmail: async () => null };
+  const r = await handoffCandidates(cfg, { ghl: g, team, slack, slackUserId: 'U0B206V26AW' });
+  assert.deepEqual(r, { appointments: [], unmatched: { email: 'sandy@figandeagle.com' } });
+  assert.match(JSON.stringify(requestView(cfg, r)), /sandy@figandeagle.com/);
+  assert.match(JSON.stringify(requestView(cfg, { appointments: [] })), /don't have any appointments/);
+});
+
+test('a manager outside the pool still sees every pool call', async () => {
+  const g = { ...ghl, userByEmail: async () => null };
+  const s = { emailByUserId: async () => 'david@figandeagle.com' };
+  const r = await handoffCandidates(cfg, { ghl: g, team, slack: s, slackUserId: 'UDAVID' });
+  assert.deepEqual(r.appointments.map((a) => a.title), ['Shalini Gupta']);
 });
