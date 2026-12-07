@@ -19,7 +19,10 @@ export function messageView(title, text) {
   };
 }
 
-export function requestView(cfg, appointments) {
+export function requestView(cfg, { appointments, notInPool }) {
+  if (notInPool) {
+    return messageView('Request a hot swap', "You're not in the hot-swap pool yet (this Slack account isn't linked to a GHL user in the pool), so I can't see your appointments. Ask your manager to add you.");
+  }
   if (!appointments.length) {
     return messageView('Request a hot swap', "You don't have any appointments in the next 12 hours.");
   }
@@ -145,7 +148,7 @@ export function datesView(upcoming, initialDay) {
   };
 }
 
-function formatDayShort(key) {
+export function formatDayShort(key) {
   const [y, m, d] = key.split('-').map(Number);
   return new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' }).format(new Date(Date.UTC(y, m - 1, d)));
 }

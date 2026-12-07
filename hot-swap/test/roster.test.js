@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planRoster, pickReplacement } from '../lib/roster.js';
+import { planRoster, planWeek, pickReplacement } from '../lib/roster.js';
 
 const person = (id, free, load = 0) => ({ id, name: id, free: new Set(free), load });
 
@@ -127,4 +127,94 @@ test('unfair existing bookings are rebalanced, keeping as many as possible', () 
   const current = new Map(hours.map((h) => [h, ['a']]));
   const r = planRoster({ hours, people: [person('a', hours), person('b', hours)], headcount: () => 1, current });
   assert.deepEqual(tally(r), { a: 2, b: 2 });
+});
+
+// ---------- week ahead ----------
+
+const weekPerson = (id, freeByDay, { open, recent = 0 } = {}) => ({
+  id, name: id, open, recent,
+  byDay: new Map(Object.entries(freeByDay).map(([k, hrs]) => [k, { free: new Set(hrs), load: 0 }])),
+});
+const dayOf = (key, hours, extra = {}) => ({ key, hours, headcount: () => 1, ...extra });
+const count = (plan) => {
+  const c = {};
+  for (const { assignments } of plan.values()) for (const ids of assignments.values()) for (const id of ids) c[id] = (c[id] || 0) + 1;
+  return c;
+};
+const perDay = (plan, key) => {
+  const c = {};
+  for (const ids of plan.get(key).assignments.values()) for (const id of ids) c[id] = (c[id] || 0) + 1;
+  return c;
+};
+
+test('week: with enough people free, nobody gets more than one hour a day', () => {
+  const hrs = [14, 15, 16, 17];
+  const days = ['mon', 'tue', 'wed'].map((k) => dayOf(k, hrs));
+  const all = { mon: hrs, tue: hrs, wed: hrs };
+  const plan = planWeek({ days, people: ['a', 'b', 'c', 'd'].map((id) => weekPerson(id, all)), maxPerDay: 1 });
+  for (const k of ['mon', 'tue', 'wed']) {
+    assert.deepEqual(plan.get(k).gaps, []);
+    assert.ok(Object.values(perDay(plan, k)).every((n) => n === 1), k);
+  }
+});
+
+test('week: the hour is still covered when only one person is free (cap gives way)', () => {
+  // Monday Dec 7: only Kasia was free 2-6 PM.
+  const hrs = [14, 15, 16, 17];
+  const plan = planWeek({
+    days: [dayOf('mon', hrs)],
+    people: [weekPerson('kasia', { mon: hrs }), weekPerson('vince', { mon: [] }), weekPerson('rosaline', { mon: [] })],
+    maxPerDay: 1,
+  });
+  assert.deepEqual(plan.get('mon').gaps, []);
+  assert.deepEqual(count(plan), { kasia: 4 });
+});
+
+test('week: when the cap must give way, the extra hours go to whoever has fewest that week', () => {
+  // Mon: only a and b free, 3 hours -> one of them goes over. b already carries Tue alone,
+  // so a takes the extra Monday hour.
+  const plan = planWeek({
+    days: [dayOf('mon', [14, 15, 16]), dayOf('tue', [14, 15])],
+    people: [weekPerson('a', { mon: [14, 15, 16], tue: [] }), weekPerson('b', { mon: [14, 15, 16], tue: [14, 15] })],
+    maxPerDay: 1,
+  });
+  assert.deepEqual(perDay(plan, 'mon'), { a: 2, b: 1 });
+  assert.deepEqual(count(plan), { a: 2, b: 3 });
+});
+
+test('week: hours are shared in proportion to open hours (part-timer gets fewer)', () => {
+  const hrs = [14, 15, 16, 17];
+  const keys = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+  const all = Object.fromEntries(keys.map((k) => [k, hrs]));
+  const plan = planWeek({
+    days: keys.map((k) => dayOf(k, hrs)),
+    people: [weekPerson('full1', all, { open: 40 }), weekPerson('full2', all, { open: 40 }), weekPerson('part', all, { open: 20 })],
+    maxPerDay: Infinity,
+  });
+  const c = count(plan);
+  assert.equal(c.full1 + c.full2 + c.part, 24);
+  assert.ok(c.part === 4 || c.part === 5, String(c.part)); // 24 * 20/100 = 4.8
+  assert.ok(Math.abs(c.full1 - c.full2) <= 1);
+});
+
+test('week: hours already locked on a day count toward that day cap', () => {
+  const hrs = [14, 15];
+  const plan = planWeek({
+    days: [dayOf('mon', hrs, { locked: new Map([[14, ['a']]]) })],
+    people: [weekPerson('a', { mon: hrs }), weekPerson('b', { mon: hrs })],
+    maxPerDay: 1,
+  });
+  assert.deepEqual(plan.get('mon').assignments.get(15), ['b']);
+});
+
+test('week: existing auto picks stay when they are already fair', () => {
+  const hrs = [14, 15];
+  const current = new Map([[14, ['b']], [15, ['a']]]);
+  const plan = planWeek({
+    days: [dayOf('mon', hrs, { current })],
+    people: [weekPerson('a', { mon: hrs }), weekPerson('b', { mon: hrs })],
+    maxPerDay: 1,
+  });
+  assert.deepEqual(plan.get('mon').assignments.get(14), ['b']);
+  assert.deepEqual(plan.get('mon').assignments.get(15), ['a']);
 });
