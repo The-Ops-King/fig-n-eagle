@@ -959,21 +959,27 @@ export function describePool(team) {
 
 // ---------- hot swap requests ----------
 
-// Upcoming appointments the requester could hand off (next 12h).
-// Appointments the requester can hand off in the next 12 hours: their own, or everyone's for
-// a manager. Returns { appointments, notInPool } so someone the app can't match to a pool
-// member is told that, instead of "no appointments".
+// Upcoming appointments the requester could hand off (next 12h). Anyone can request a hot swap:
+// the pool is only who covers. The requester's GHL user is their pool entry if they have one,
+// otherwise the GHL user whose email matches their Slack email. Managers see the whole pool.
 export async function handoffCandidates(cfg, { ghl, team, slack, slackUserId, now = Date.now() }) {
   const manager = isManager(team, slackUserId);
+  const owners = [];
   const me = await personForSlackUser(team, slack, slackUserId);
-  if (!me && !manager) return { appointments: [], notInPool: true };
-  const owners = manager ? team.people : [me];
+  if (me) owners.push({ ghlUserId: me.ghlUserId, name: me.name });
+  else {
+    const email = await slack.emailByUserId(slackUserId).catch(() => null);
+    const u = email ? await ghl.userByEmail(email) : null;
+    if (u) owners.push({ ghlUserId: u.id, name: u.name || [u.firstName, u.lastName].filter(Boolean).join(' ') || email });
+    else if (!manager) return { appointments: [], unmatched: { email } };
+  }
+  if (manager) for (const p of team.people) if (!owners.some((o) => o.ghlUserId === p.ghlUserId)) owners.push(p);
   const out = [];
   for (const p of owners) {
     const events = await ghl.userEvents(p.ghlUserId, now - 15 * 60_000, now + 12 * HOUR);
     for (const e of events) out.push({ ...e, ownerName: p.name });
   }
-  return { appointments: out.sort((a, b) => Date.parse(a.startTime) - Date.parse(b.startTime)).slice(0, 25), notInPool: false };
+  return { appointments: out.sort((a, b) => Date.parse(a.startTime) - Date.parse(b.startTime)).slice(0, 25) };
 }
 
 function requestBlocks(cfg, team, req, { onCall, headline, done }) {

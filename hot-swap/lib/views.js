@@ -19,9 +19,11 @@ export function messageView(title, text) {
   };
 }
 
-export function requestView(cfg, { appointments, notInPool }) {
-  if (notInPool) {
-    return messageView('Request a hot swap', "You're not in the hot-swap pool yet (this Slack account isn't linked to a GHL user in the pool), so I can't see your appointments. Ask your manager to add you.");
+export function requestView(cfg, { appointments, unmatched }) {
+  if (unmatched) {
+    return messageView('Request a hot swap', unmatched.email
+      ? `I couldn't find a GHL user with your Slack email (${unmatched.email}), so I can't see your calls. Request from the Slack account that uses your GHL email, or ask your manager to link this one.`
+      : "I couldn't read the email on your Slack profile, so I can't find your GHL calls. Ask your manager to link your Slack account to your GHL user.");
   }
   if (!appointments.length) {
     return messageView('Request a hot swap', "You don't have any appointments in the next 12 hours.");
