@@ -16,6 +16,7 @@ function fakeGhl() {
   return {
     calls,
     calendar: async () => ({ name: 'Family Clarity Call (B)', teamMembers: [{ userId: 'VINCE' }, { userId: 'HAPPY' }] }),
+    addTags: async (id, tags) => calls.push(['tag', id, tags]),
     setAppointmentOwner: async (id, u) => calls.push(['appt', id, u]),
     openOpportunities: async () => [{ id: 'D1' }],
     setOpportunityOwner: async (id, u) => calls.push(['deal', id, u]),
@@ -27,7 +28,9 @@ function fakeGhl() {
 test('claimer on the calendar team gets the appointment itself', async () => {
   const ghl = fakeGhl();
   const r = await creditClaimer(cfg, ghl, team, req, happiness);
-  assert.deepEqual(ghl.calls[0], ['appt', 'd7UT2xyQvpydYXz1OIYz', 'HAPPY']);
+  // Tag first, so the pre-call workflows skip the reassignment GHL treats as a new booking.
+  assert.deepEqual(ghl.calls.slice(0, 2), [['tag', 'C1', ['hot-swapped']], ['appt', 'd7UT2xyQvpydYXz1OIYz', 'HAPPY']]);
+  assert.equal(r.tagged, true);
   assert.deepEqual(r.problems, []);
   assert.match(r.done.join(), /appointment/);
   assert.match(ghl.calls.find((c) => c[0] === 'note')[1], /moved to Happiness's calendar/);
@@ -36,7 +39,8 @@ test('claimer on the calendar team gets the appointment itself', async () => {
 test('claimer not on the team: appointment stays, says why, credit still moves', async () => {
   const ghl = fakeGhl();
   const r = await creditClaimer(cfg, ghl, team, req, outsider);
-  assert.equal(ghl.calls.some((c) => c[0] === 'appt'), false);
+  assert.equal(ghl.calls.some((c) => c[0] === 'appt' || c[0] === 'tag'), false);
+  assert.equal(r.tagged, false);
   assert.match(r.problems.join(), /not on the Family Clarity Call \(B\) team/);
   assert.deepEqual(r.done, ['deal owner', 'contact owner', 'note added']);
 });
@@ -46,4 +50,18 @@ test('a failed appointment move is reported and does not stop the credit', async
   const r = await creditClaimer(cfg, ghl, team, req, happiness);
   assert.match(r.problems.join(), /appointment \(GHL 422/);
   assert.deepEqual(r.done, ['deal owner', 'contact owner', 'note added']);
+});
+
+test('tag failure is reported but the call still moves', async () => {
+  const ghl = { ...fakeGhl(), addTags: async () => { throw new Error('GHL 401'); } };
+  const r = await creditClaimer(cfg, ghl, team, req, happiness);
+  assert.equal(r.tagged, false);
+  assert.match(r.problems.join(), /"hot-swapped" tag \(GHL 401/);
+  assert.match(r.done.join(), /appointment/);
+});
+
+test('tag name comes from config when set', async () => {
+  const ghl = fakeGhl();
+  await creditClaimer({ ...cfg, ghl: { hotSwapTag: 'hs' } }, ghl, team, req, happiness);
+  assert.deepEqual(ghl.calls[0], ['tag', 'C1', ['hs']]);
 });

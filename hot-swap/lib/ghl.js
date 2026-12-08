@@ -175,6 +175,14 @@ export function ghlClient(cfg, { fetchImpl = fetch, token = process.env[cfg.ghl.
       return call(`/contacts/${contactId}`, { method: 'PUT', version: CONTACT_VERSION, body: { assignedTo: userId } });
     },
 
+    async addTags(contactId, tags) {
+      return call(`/contacts/${contactId}/tags`, { method: 'POST', version: CONTACT_VERSION, body: { tags } });
+    },
+
+    async removeTags(contactId, tags) {
+      return call(`/contacts/${contactId}/tags`, { method: 'DELETE', version: CONTACT_VERSION, body: { tags } });
+    },
+
     async addNote(contactId, body, userId) {
       return call(`/contacts/${contactId}/notes`, { method: 'POST', version: CONTACT_VERSION, body: { body, ...(userId ? { userId } : {}) } });
     },

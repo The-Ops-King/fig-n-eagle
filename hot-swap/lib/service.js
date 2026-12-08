@@ -1080,7 +1080,8 @@ export async function claimSwap(cfg, { ghl, slack, team, requestId, slackUserId,
 
   // The appointment moves to the claimer when they're on its calendar's team (GHL allows no one
   // else), so it lands on their GHL and Google calendar. Credit also moves via deal + contact owner.
-  const { done: did, problems } = await creditClaimer(cfg, ghl, team, req, me);
+  const { done: did, problems, tagged } = await creditClaimer(cfg, ghl, team, req, me);
+  if (tagged) await store.markTagged(req.id);
   const status = [
     did.length ? `Moved to you in GHL: ${did.join(', ')}.` : '',
     problems.length ? `⚠️ Not updated: ${problems.join('; ')}. Fix it in GHL so you get credit.` : '',
@@ -1100,18 +1101,39 @@ export async function claimSwap(cfg, { ghl, slack, team, requestId, slackUserId,
   return { ok: true, message: status || 'Claimed.' };
 }
 
+const swapTag = (cfg) => cfg.ghl.hotSwapTag || 'hot-swapped';
+
+// Hourly: take the hot-swap tag off contacts whose swapped call is over, so a later genuine
+// booking gets the normal pre-call sequence. Waits 2 hours past the start (calls are 45 min).
+export async function clearSwapTags(cfg, ghl, now = Date.now()) {
+  const rows = await store.tagsToClear(cfg.client, new Date(now - 2 * HOUR).toISOString());
+  let cleared = 0;
+  for (const r of rows) {
+    try { await ghl.removeTags(r.contact_id, [swapTag(cfg)]); await store.markTagCleared(r.id); cleared++; }
+    catch (e) { console.error(`hot-swap tag removal failed for request ${r.id}`, e.message); }
+  }
+  return cleared;
+}
+
 export async function creditClaimer(cfg, ghl, team, req, me) {
   const done = [];
   const problems = [];
   const from = team.byId.get(req.from_ghl_user_id)?.name || 'the original closer';
   let moved = false;
+  let tagged = false;
   try {
     const cal = req.calendar_id ? await ghl.calendar(req.calendar_id) : null;
     const onTeam = (cal?.teamMembers || []).some((m) => m.userId === me.ghlUserId);
+    // Tag first: GHL treats the reassignment as a new booking, and the pre-call workflows
+    // skip contacts with this tag. The tag is removed after the call (clearSwapTags).
+    if (onTeam && req.contact_id) {
+      try { await ghl.addTags(req.contact_id, [swapTag(cfg)]); tagged = true; }
+      catch (e) { problems.push(`"${swapTag(cfg)}" tag (${e.message.slice(0, 80)}); the lead may get pre-call messages again`); }
+    }
     if (onTeam) { await ghl.setAppointmentOwner(req.appointment_id, me.ghlUserId); moved = true; done.push('appointment (now on your calendar)'); }
     else problems.push(`appointment (you're not on the ${cal?.name || 'calendar'} team in GHL, so it stays on ${from}'s calendar)`);
   } catch (e) { problems.push(`appointment (${e.message.slice(0, 80)})`); }
-  if (!req.contact_id) return { done, problems: [...problems, 'no contact on the appointment'] };
+  if (!req.contact_id) return { done, problems: [...problems, 'no contact on the appointment'], tagged };
   try {
     const [deal] = await ghl.openOpportunities(req.contact_id, cfg.ghl.dealPipelineIds || []);
     if (deal) { await ghl.setOpportunityOwner(deal.id, me.ghlUserId); done.push('deal owner'); }
@@ -1126,5 +1148,5 @@ export async function creditClaimer(cfg, ghl, team, req, me) {
       `Deal and contact owner moved to ${me.name}. ${moved ? `The appointment moved to ${me.name}'s calendar.` : `The calendar appointment stays under ${from}.`}`, me.ghlUserId);
     done.push('note added');
   } catch (e) { problems.push(`note (${e.message.slice(0, 80)})`); }
-  return { done, problems };
+  return { done, problems, tagged };
 }
