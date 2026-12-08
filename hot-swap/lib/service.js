@@ -82,7 +82,7 @@ async function mapLimit(items, limit, fn) {
 // availabilityRange: several days in one pass (one schedule/events/blocks read per person).
 //   days: [{ day, hours }]  ->  people with byDay: Map<day, { free, load }> and open (their
 //   working hours across those days; coverage hours when they have no schedule).
-export async function availabilityRange(cfg, ghl, people, days) {
+export async function availabilityRange(cfg, ghl, people, days, now = Date.now()) {
   const tz = cfg.timezone;
   if (!days.length) return people.map((p) => ({ ...p, byDay: new Map(), open: 0 }));
   const bounds = days.map(({ day }) => [hourStart(day, 0, tz), hourStart(nextDateKey(day), 0, tz)]);
@@ -110,7 +110,7 @@ export async function availabilityRange(cfg, ghl, people, days) {
         const [dayStart, dayEnd] = bounds[i];
         const starts = new Map(hours.map((h) => [hourStart(day, h, tz), h]));
         const free = new Set(freeHours(freeTime, [...starts.keys()], cfg.coverage.minFreeMinutes ?? 45,
-          { now: Date.now(), stepMinutes: 5 }).map((ms) => starts.get(ms)));
+          { now, stepMinutes: 5 }).map((ms) => starts.get(ms)));
         const load = events.filter((e) => Date.parse(e.startTime) >= dayStart && Date.parse(e.startTime) < dayEnd).length;
         byDay.set(day, { free, load });
         openMs += picked
@@ -191,7 +191,7 @@ export async function buildRoster(cfg, { ghl, team, day, apply, now = Date.now()
   }
 
   const [avail, recent] = await Promise.all([
-    availabilityRange(cfg, ghl, team.people, plannedDays.map((d) => ({ day: d.key, hours: d.hours }))),
+    availabilityRange(cfg, ghl, team.people, plannedDays.map((d) => ({ day: d.key, hours: d.hours })), now),
     recentHours(cfg, keys[0]),
   ]);
   // If we couldn't read someone's calendar, don't move them off hours they already have.
@@ -1078,10 +1078,9 @@ export async function claimSwap(cfg, { ghl, slack, team, requestId, slackUserId,
 
   await cancelEscalation(cfg, slack, req);
 
-  // Credit moves via the deal owner + contact owner. The appointment itself is left alone:
-  // GHL only allows calendar team members as appointment owners, and A/B teams stay as they are.
+  // The appointment moves to the claimer when they're on its calendar's team (GHL allows no one
+  // else), so it lands on their GHL and Google calendar. Credit also moves via deal + contact owner.
   const { done: did, problems } = await creditClaimer(cfg, ghl, team, req, me);
-  if (problems.length) await store.setReassignError(req.id, problems.join(' | '));
   const status = [
     did.length ? `Moved to you in GHL: ${did.join(', ')}.` : '',
     problems.length ? `⚠️ Not updated: ${problems.join('; ')}. Fix it in GHL so you get credit.` : '',
@@ -1101,11 +1100,18 @@ export async function claimSwap(cfg, { ghl, slack, team, requestId, slackUserId,
   return { ok: true, message: status || 'Claimed.' };
 }
 
-async function creditClaimer(cfg, ghl, team, req, me) {
+export async function creditClaimer(cfg, ghl, team, req, me) {
   const done = [];
   const problems = [];
-  if (!req.contact_id) return { done, problems: ['no contact on the appointment'] };
   const from = team.byId.get(req.from_ghl_user_id)?.name || 'the original closer';
+  let moved = false;
+  try {
+    const cal = req.calendar_id ? await ghl.calendar(req.calendar_id) : null;
+    const onTeam = (cal?.teamMembers || []).some((m) => m.userId === me.ghlUserId);
+    if (onTeam) { await ghl.setAppointmentOwner(req.appointment_id, me.ghlUserId); moved = true; done.push('appointment (now on your calendar)'); }
+    else problems.push(`appointment (you're not on the ${cal?.name || 'calendar'} team in GHL, so it stays on ${from}'s calendar)`);
+  } catch (e) { problems.push(`appointment (${e.message.slice(0, 80)})`); }
+  if (!req.contact_id) return { done, problems: [...problems, 'no contact on the appointment'] };
   try {
     const [deal] = await ghl.openOpportunities(req.contact_id, cfg.ghl.dealPipelineIds || []);
     if (deal) { await ghl.setOpportunityOwner(deal.id, me.ghlUserId); done.push('deal owner'); }
@@ -1117,7 +1123,7 @@ async function creditClaimer(cfg, ghl, team, req, me) {
     const when = `${formatTime(Date.parse(req.appt_start), cfg.timezone)} ET on ${formatDay(dateKey(Date.parse(req.appt_start), cfg.timezone))}`;
     await ghl.addNote(req.contact_id,
       `Hot swap: ${from} couldn't take the ${when} call${req.reason ? ` (${req.reason})` : ''}. ${me.name} took it. ` +
-      `Deal and contact owner moved to ${me.name}. The calendar appointment stays under ${from}.`, me.ghlUserId);
+      `Deal and contact owner moved to ${me.name}. ${moved ? `The appointment moved to ${me.name}'s calendar.` : `The calendar appointment stays under ${from}.`}`, me.ghlUserId);
     done.push('note added');
   } catch (e) { problems.push(`note (${e.message.slice(0, 80)})`); }
   return { done, problems };

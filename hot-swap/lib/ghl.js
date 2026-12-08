@@ -140,6 +140,12 @@ export function ghlClient(cfg, { fetchImpl = fetch, token = process.env[cfg.ghl.
       return res.appointment || res.event || res;
     },
 
+    // Hand an appointment to another user. GHL accepts only members of the appointment's
+    // calendar team. No notifications: the prospect keeps the same time and link.
+    async setAppointmentOwner(eventId, userId) {
+      return call(`/calendars/events/appointments/${eventId}`, { method: 'PUT', body: { assignedUserId: userId, ignoreFreeSlotValidation: true, toNotify: false } });
+    },
+
     async setAppointmentTitle(eventId, title) {
       return call(`/calendars/events/appointments/${eventId}`, { method: 'PUT', body: { title, ignoreFreeSlotValidation: true } });
     },
