@@ -98,6 +98,27 @@ export async function setReassignError(id, message) {
   await db()`UPDATE swap_requests SET reassign_error = ${message} WHERE id = ${id}`;
 }
 
+export async function markTagged(id) {
+  await db()`UPDATE swap_requests SET tagged_at = now() WHERE id = ${id}`;
+}
+
+// Tagged requests whose call is over, minus contacts that still have another hot-swapped call
+// coming up (removing the tag then would let that call's reassignment re-fire pre-call).
+export async function tagsToClear(client, beforeIso) {
+  return db()`
+    SELECT r.* FROM swap_requests r
+    WHERE r.client = ${client} AND r.tagged_at IS NOT NULL AND r.tag_cleared_at IS NULL
+      AND r.appt_start < ${beforeIso}
+      AND NOT EXISTS (
+        SELECT 1 FROM swap_requests o
+        WHERE o.client = r.client AND o.contact_id = r.contact_id AND o.id <> r.id
+          AND o.tagged_at IS NOT NULL AND o.tag_cleared_at IS NULL AND o.appt_start >= ${beforeIso})`;
+}
+
+export async function markTagCleared(id) {
+  await db()`UPDATE swap_requests SET tag_cleared_at = now() WHERE id = ${id}`;
+}
+
 export async function getRequest(id) {
   const rows = await db()`SELECT * FROM swap_requests WHERE id = ${id}`;
   return rows[0] || null;

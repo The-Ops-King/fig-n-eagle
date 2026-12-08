@@ -109,6 +109,11 @@ CREATE TABLE IF NOT EXISTS manager_alerts (
 -- Posted "unclaimed" alert (so a later claim can delete it).
 ALTER TABLE swap_requests ADD COLUMN IF NOT EXISTS escalation_ts TEXT;
 
+-- Contact tag added before a claim moves the appointment (stops pre-call workflows re-firing);
+-- cleared once the call is over.
+ALTER TABLE swap_requests ADD COLUMN IF NOT EXISTS tagged_at TIMESTAMPTZ;
+ALTER TABLE swap_requests ADD COLUMN IF NOT EXISTS tag_cleared_at TIMESTAMPTZ;
+
 -- Personal calendar used for availability of someone added from Slack.
 ALTER TABLE pool_overrides ADD COLUMN IF NOT EXISTS availability_calendar_id TEXT;
 
