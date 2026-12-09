@@ -82,6 +82,49 @@ async function mapLimit(items, limit, fn) {
 // availabilityRange: several days in one pass (one schedule/events/blocks read per person).
 //   days: [{ day, hours }]  ->  people with byDay: Map<day, { free, load }> and open (their
 //   working hours across those days; coverage hours when they have no schedule).
+// One person's working time minus busy time over [from, to). `fallback`: working intervals to
+// use when they have no GHL schedule (they count as working all of it).
+async function personFreeTime(cfg, ghl, p, from, to, dayKeys, fallback) {
+  const [schedules, events, blocks] = await Promise.all([
+    ghl.userSchedules(p.ghlUserId),
+    ghl.userEvents(p.ghlUserId, from - 12 * HOUR, to + 12 * HOUR),
+    ghl.blockedSlots(p.ghlUserId, from - 12 * HOUR, to + 12 * HOUR),
+  ]);
+  const picked = pickSchedules(schedules, cfg.ghl.onCall?.calendarId);
+  const working = picked
+    ? workingIntervals(picked, [...new Set(dayKeys)], { zonedToUtc, nextDateKey, weekdayOf, parseDateKey })
+    : fallback;
+  const busy = [...events, ...blocks].map((e) => [Date.parse(e.startTime), Date.parse(e.endTime)]);
+  return { picked, events, working, freeTime: subtractBusy(working, busy) };
+}
+
+// Who is free to take a call starting at `start`: the same test the roster uses (working hours,
+// no other call or blocked time, on-call shifts don't count as busy), applied from the call's
+// start (or from now, if it has started) for coverage.minFreeMinutes (default 45).
+export async function freeForCall(cfg, ghl, people, start, now = Date.now()) {
+  const tz = cfg.timezone;
+  const day = dateKey(start, tz);
+  const bounds = [[hourStart(day, 0, tz), hourStart(nextDateKey(day), 0, tz)]];
+  const dayKeys = [dateKey(bounds[0][0] - 12 * HOUR, 'UTC'), day, nextDateKey(day)];
+  const results = await mapLimit(people, 4, async (p) => {
+    try {
+      const { freeTime } = await personFreeTime(cfg, ghl, p, bounds[0][0], bounds[0][1], dayKeys, bounds);
+      return freeHours(freeTime, [start], cfg.coverage.minFreeMinutes ?? 45, { now, stepMinutes: 5 }).length ? p : null;
+    } catch (e) {
+      console.error(`free check failed for ${p.name}:`, e.message);
+      return null;
+    }
+  });
+  return results.filter(Boolean);
+}
+
+// The "who's free" line on a hot-swap alert.
+export function freeLine(team, free) {
+  return free.length
+    ? `Free then: ${free.map((p) => mention(p.slackUserId, p.name)).join(' ')}`
+    : `Nobody is free then. ${mention(team.manager.slackUserId, team.manager.name)}, this call needs cover.`;
+}
+
 export async function availabilityRange(cfg, ghl, people, days, now = Date.now()) {
   const tz = cfg.timezone;
   if (!days.length) return people.map((p) => ({ ...p, byDay: new Map(), open: 0 }));
@@ -93,17 +136,7 @@ export async function availabilityRange(cfg, ghl, people, days, now = Date.now()
 
   return mapLimit(people, 4, async (p) => {
     try {
-      const [schedules, events, blocks] = await Promise.all([
-        ghl.userSchedules(p.ghlUserId),
-        ghl.userEvents(p.ghlUserId, from - 12 * HOUR, to + 12 * HOUR),
-        ghl.blockedSlots(p.ghlUserId, from - 12 * HOUR, to + 12 * HOUR),
-      ]);
-      const picked = pickSchedules(schedules, cfg.ghl.onCall?.calendarId);
-      const working = picked
-        ? workingIntervals(picked, [...new Set(dayKeys)], { zonedToUtc, nextDateKey, weekdayOf, parseDateKey })
-        : bounds;
-      const busy = [...events, ...blocks].map((e) => [Date.parse(e.startTime), Date.parse(e.endTime)]);
-      const freeTime = subtractBusy(working, busy);
+      const { picked, events, working, freeTime } = await personFreeTime(cfg, ghl, p, from, to, dayKeys, bounds);
       const byDay = new Map();
       let openMs = 0;
       days.forEach(({ day, hours }, i) => {
@@ -1031,8 +1064,12 @@ export async function createSwapRequest(cfg, { ghl, slack, team, appointmentId, 
   const everyone = team.people.filter((p) => p.slackUserId && p.slackUserId !== slackUserId);
   const allMentions = [...everyone.map((p) => `<@${p.slackUserId}>`), mention(team.manager.slackUserId, team.manager.name)].join(' ');
 
+  // Everyone who could take it (not the closer handing it off), for the "Free then" line.
+  const others = team.people.filter((p) => p.ghlUserId !== appt.assignedUserId && p.slackUserId !== slackUserId);
+  const whoIsFree = async () => freeLine(team, await freeForCall(cfg, ghl, others, start));
+
   const onCallText = urgent
-    ? `Nobody is on call this hour, so this goes to everyone: ${allMentions}`
+    ? `Nobody is on call this hour, so this goes to everyone: ${allMentions}\n${await whoIsFree()}`
     : `On call: ${onCallPeople.map((p) => mention(p.slackUserId, p.name)).join(', ')}${soon ? ` (starting now: goes to everyone if unclaimed in ${waitMin} min)` : ''}`;
   const msg = requestBlocks(cfg, team, req, { onCall: onCallText, headline: '🔥 *Hot swap needed*' });
   const posted = await slack.post(cfg.slack.channelId, msg.text, msg.blocks);
@@ -1047,7 +1084,7 @@ export async function createSwapRequest(cfg, { ghl, slack, team, appointmentId, 
       if (latest?.status !== 'open') return;
       const esc = requestBlocks(cfg, team, latest, {
         headline: `⏰ *Unclaimed after ${waitMin} min.* Anyone free?`,
-        onCall: allMentions,
+        onCall: `${allMentions}\n${await whoIsFree()}`,
       });
       const sent = await slack.post(posted.channel, esc.text, esc.blocks, { thread_ts: posted.ts, reply_broadcast: true });
       await store.setEscalationTs(req.id, sent.ts);

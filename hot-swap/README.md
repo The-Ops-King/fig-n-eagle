@@ -73,7 +73,7 @@ Manager commands work for `slack.manager` and anyone in `slack.admins`. Only the
 - `coverage.headcount`: people per hour (`byHour` overrides `default`).
 - `coverage.minFreeMinutes`: how long someone must be free from the top of an hour to cover it (default 45, one call).
 - `schedule.planHour` / `confirmHour`: local hours for the night-before plan and the morning confirm.
-- `claim.escalateAfterMinutes`: when an unclaimed request goes to everyone.
+- `claim.escalateAfterMinutes`: when an unclaimed request goes to everyone. That alert also names who is free at the call time (working hours, no other call or block, on-call shifts not counted as busy; same test as the roster), or tags the manager if nobody is.
 
 ## Adding another client
 Copy `config/fig-n-eagle.json` to `config/<client>.json`, fill it in, and deploy a second Vercel project from the same repo with `HOT_SWAP_CLIENT=<client>` and that client's GHL token. The code is shared; the config, token, channel and data are separate.
