@@ -31,6 +31,7 @@ test('claimer on the calendar team gets the appointment itself', async () => {
   // Tag first, so the pre-call workflows skip the reassignment GHL treats as a new booking.
   assert.deepEqual(ghl.calls.slice(0, 2), [['tag', 'C1', ['hot-swapped']], ['appt', 'd7UT2xyQvpydYXz1OIYz', 'HAPPY']]);
   assert.equal(r.tagged, true);
+  assert.equal(r.moved, true);
   assert.deepEqual(r.problems, []);
   assert.match(r.done.join(), /appointment/);
   assert.match(ghl.calls.find((c) => c[0] === 'note')[1], /moved to Happiness's calendar/);

@@ -1080,7 +1080,10 @@ export async function claimSwap(cfg, { ghl, slack, team, requestId, slackUserId,
 
   // The appointment moves to the claimer when they're on its calendar's team (GHL allows no one
   // else), so it lands on their GHL and Google calendar. Credit also moves via deal + contact owner.
-  const { done: did, problems, tagged } = await creditClaimer(cfg, ghl, team, req, me);
+  const { done: did, problems, tagged, moved } = await creditClaimer(cfg, ghl, team, req, me);
+  const next = moved
+    ? 'Same Zoom link for the prospect, and you\'re now the host: join from your calendar.'
+    : 'The call stays on the original calendar, so join with the Zoom link on the appointment in GHL and ask the original closer to make you host.';
   if (tagged) await store.markTagged(req.id);
   const status = [
     did.length ? `Moved to you in GHL: ${did.join(', ')}.` : '',
@@ -1089,13 +1092,13 @@ export async function claimSwap(cfg, { ghl, slack, team, requestId, slackUserId,
 
   const msg = requestBlocks(cfg, team, { ...req, ...won }, {
     headline: `✅ *Claimed by ${mention(slackUserId, me.name)}*${assignedBy ? ` (assigned by <@${assignedBy}>)` : ''}`,
-    onCall: `${status} Next: text the prospect your Zoom link from GHL.`,
+    onCall: `${status} ${next}`,
     done: true,
   });
   const out = await upsertMessage(cfg, slack, req.channel ? req : null, msg.text, msg.blocks);
   if (out.posted) await store.setRequestMessage(req.id, out.channel, out.ts, req.escalation_msg_id ?? null);
   if (assignedBy) {
-    await slack.dm(slackUserId, `<@${assignedBy}> assigned you a hot swap: *${req.contact_name}* at ${formatTime(Date.parse(req.appt_start), cfg.timezone)} ET. ${status} Text the prospect your Zoom link from GHL.`).catch(() => {});
+    await slack.dm(slackUserId, `<@${assignedBy}> assigned you a hot swap: *${req.contact_name}* at ${formatTime(Date.parse(req.appt_start), cfg.timezone)} ET. ${status} ${next}`).catch(() => {});
     return { ok: true, message: `Assigned to ${me.name}. ${status}` };
   }
   return { ok: true, message: status || 'Claimed.' };
@@ -1133,7 +1136,7 @@ export async function creditClaimer(cfg, ghl, team, req, me) {
     if (onTeam) { await ghl.setAppointmentOwner(req.appointment_id, me.ghlUserId); moved = true; done.push('appointment (now on your calendar)'); }
     else problems.push(`appointment (you're not on the ${cal?.name || 'calendar'} team in GHL, so it stays on ${from}'s calendar)`);
   } catch (e) { problems.push(`appointment (${e.message.slice(0, 80)})`); }
-  if (!req.contact_id) return { done, problems: [...problems, 'no contact on the appointment'], tagged };
+  if (!req.contact_id) return { done, problems: [...problems, 'no contact on the appointment'], tagged, moved };
   try {
     const [deal] = await ghl.openOpportunities(req.contact_id, cfg.ghl.dealPipelineIds || []);
     if (deal) { await ghl.setOpportunityOwner(deal.id, me.ghlUserId); done.push('deal owner'); }
@@ -1148,5 +1151,5 @@ export async function creditClaimer(cfg, ghl, team, req, me) {
       `Deal and contact owner moved to ${me.name}. ${moved ? `The appointment moved to ${me.name}'s calendar.` : `The calendar appointment stays under ${from}.`}`, me.ghlUserId);
     done.push('note added');
   } catch (e) { problems.push(`note (${e.message.slice(0, 80)})`); }
-  return { done, problems, tagged };
+  return { done, problems, tagged, moved };
 }
