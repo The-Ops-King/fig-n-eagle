@@ -1001,6 +1001,16 @@ function requestBlocks(cfg, team, req, { onCall, headline, done }) {
   return { text: `Hot swap: ${req.contact_name} at ${formatTime(start, cfg.timezone)} ET`, blocks };
 }
 
+// Who a new request goes to. The on-call closer always gets it first; everyone only if nobody is
+// on call, or once it sits unclaimed. A call starting within escalateAfterMinutes (or already
+// started) waits urgentEscalateAfterMinutes (default 1) instead of the normal 3.
+export function requestRouting(cfg, start, onCallCount, now = Date.now()) {
+  const normalMin = cfg.claim?.escalateAfterMinutes ?? 3;
+  const soon = start - now <= normalMin * 60_000;
+  const waitMin = soon ? (cfg.claim?.urgentEscalateAfterMinutes ?? 1) : normalMin;
+  return { urgent: onCallCount === 0, soon, waitMin };
+}
+
 export async function createSwapRequest(cfg, { ghl, slack, team, appointmentId, reason, slackUserId }) {
   const appt = await ghl.getAppointment(appointmentId);
   const start = Date.parse(appt.startTime);
@@ -1016,14 +1026,14 @@ export async function createSwapRequest(cfg, { ghl, slack, team, appointmentId, 
   const onCallRows = (await store.activeSlots(cfg.client, day)).filter((r) => r.hour === hour && r.ghl_user_id !== appt.assignedUserId);
   const onCallPeople = onCallRows.map((r) => team.byId.get(r.ghl_user_id)).filter(Boolean);
 
-  const escalateMs = (cfg.claim?.escalateAfterMinutes ?? 3) * 60_000;
-  const urgent = start - Date.now() <= escalateMs || !onCallPeople.length;
+  const { urgent, soon, waitMin } = requestRouting(cfg, start, onCallPeople.length);
+  const escalateMs = waitMin * 60_000;
   const everyone = team.people.filter((p) => p.slackUserId && p.slackUserId !== slackUserId);
   const allMentions = [...everyone.map((p) => `<@${p.slackUserId}>`), mention(team.manager.slackUserId, team.manager.name)].join(' ');
 
   const onCallText = urgent
-    ? `${onCallPeople.length ? 'Starting soon, so this goes to everyone' : 'Nobody is on call this hour, so this goes to everyone'}: ${allMentions}`
-    : `On call: ${onCallPeople.map((p) => mention(p.slackUserId, p.name)).join(', ')}`;
+    ? `Nobody is on call this hour, so this goes to everyone: ${allMentions}`
+    : `On call: ${onCallPeople.map((p) => mention(p.slackUserId, p.name)).join(', ')}${soon ? ` (starting now: goes to everyone if unclaimed in ${waitMin} min)` : ''}`;
   const msg = requestBlocks(cfg, team, req, { onCall: onCallText, headline: '🔥 *Hot swap needed*' });
   const posted = await slack.post(cfg.slack.channelId, msg.text, msg.blocks);
 
@@ -1036,7 +1046,7 @@ export async function createSwapRequest(cfg, { ghl, slack, team, appointmentId, 
       const latest = await store.getRequest(req.id);
       if (latest?.status !== 'open') return;
       const esc = requestBlocks(cfg, team, latest, {
-        headline: `⏰ *Unclaimed after ${cfg.claim?.escalateAfterMinutes ?? 3} min.* Anyone free?`,
+        headline: `⏰ *Unclaimed after ${waitMin} min.* Anyone free?`,
         onCall: allMentions,
       });
       const sent = await slack.post(posted.channel, esc.text, esc.blocks, { thread_ts: posted.ts, reply_broadcast: true });
