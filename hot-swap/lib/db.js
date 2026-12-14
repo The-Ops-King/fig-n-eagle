@@ -162,6 +162,11 @@ export async function coverMessages(client, day) {
   return db()`SELECT * FROM cover_messages WHERE client = ${client} AND day = ${day}`;
 }
 
+export async function coverMessageDays(client, fromDay) {
+  const rows = await db()`SELECT DISTINCT day FROM cover_messages WHERE client = ${client} AND day >= ${fromDay}`;
+  return rows.map((r) => r.day);
+}
+
 export async function staleCoverMessages(client, beforeDay) {
   return db()`SELECT * FROM cover_messages WHERE client = ${client} AND day < ${beforeDay}`;
 }

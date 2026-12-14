@@ -196,7 +196,9 @@ export function planDays(cfg, day) {
 // `week`: Map<day, { hours, assignments, gaps }> for every planned day.
 // apply=false: preview only (evening gap check). apply=true: create GHL on-call appointments
 // + DB rows, release auto picks the new plan moved, trim overstaffed hours.
-export async function buildRoster(cfg, { ghl, team, day, apply, now = Date.now(), days }) {
+// fillOnly=true: every existing hour stays with its person; only open hours get filled
+// (used when someone leaves the pool, so nobody else's hours move).
+export async function buildRoster(cfg, { ghl, team, day, apply, now = Date.now(), days, fillOnly = false }) {
   const rules = await loadRules(cfg);
   const keys = days || planDays(cfg, day);
   const plannedDays = [];
@@ -216,7 +218,7 @@ export async function buildRoster(cfg, { ghl, team, day, apply, now = Date.now()
     const autoSlot = new Map();
     for (const s of existing) {
       const started = hourStart(key, s.hour, cfg.timezone) <= now;
-      const into = s.source === 'auto' && !started && hours.includes(s.hour) ? current : locked;
+      const into = !fillOnly && s.source === 'auto' && !started && hours.includes(s.hour) ? current : locked;
       into.set(s.hour, [...(into.get(s.hour) || []), s.ghl_user_id]);
       if (into === current) autoSlot.set(`${s.hour}|${s.ghl_user_id}`, s);
     }
@@ -389,6 +391,8 @@ async function currentRoster(cfg, day) {
 
 // Tomorrow's plan shows plain names (no notifications); today's roster tags people. That way each
 // on-call person gets one tag per day, in the morning, and the shift is already on their calendar.
+// When every hour of tomorrow is covered, the plan just says so (Tyler 12-14); it lists the
+// hours only when some still need someone.
 export function renderRoster(cfg, team, day, byHour, { phase = 'confirm', now = Date.now(), hours = [] } = {}) {
   const name = (id) => team.byId.get(id);
   const tag = (id) => (phase === 'plan' ? `*${name(id)?.name || id}*` : mention(name(id)?.slackUserId, name(id)?.name || id));
@@ -401,10 +405,12 @@ export function renderRoster(cfg, team, day, byHour, { phase = 'confirm', now = 
     if (ids.length < want) return `*${hourLabel(h)}*: ${who}  ⚠️ short ${want - ids.length}`;
     return `*${hourLabel(h)}*: ${who}`;
   });
+  const covered = hours.length > 0 && hours.every((h) => (byHour.get(h) || []).length >= headcountFor(cfg, h));
+  const body = phase === 'plan' && covered ? '✅ *Tomorrow is fully covered.*' : lines.join('\n');
   const text = `${phase === 'plan' ? "Tomorrow's hot-swap plan" : "Today's hot-swap roster"}: ${formatDay(day)} (ET)`;
   const blocks = [
     { type: 'header', text: { type: 'plain_text', text } },
-    { type: 'section', text: { type: 'mrkdwn', text: lines.join('\n') || '_No hot-swap coverage scheduled for this day._' } },
+    { type: 'section', text: { type: 'mrkdwn', text: body || '_No hot-swap coverage scheduled for this day._' } },
     { type: 'context', elements: [{ type: 'mrkdwn', text: 'Times are ET. Your on-call hours are on your GHL and Google calendar, so round robin won\'t book you then. If a transfer comes in during your hour, claim it.' }] },
     {
       type: 'actions',
@@ -523,7 +529,7 @@ export async function releaseHour(cfg, { ghl, slack, team, day, slotId, slackUse
   const who = free.length
     ? `Free then: ${free.map((p) => mention(p.slackUserId, p.name)).join(' ')}`
     : `Nobody is free then. ${mention(team.manager.slackUserId, team.manager.name)}, this hour needs cover.`;
-  const msg = coverRequestMessage(day, slot.hour, `${mention(me?.slackUserId, me?.name)} can't make *${hourLabel(slot.hour)}*. It's *NOT COVERED*.\n${who}`);
+  const msg = coverRequestMessage(day, slot.hour, `${mention(me?.slackUserId, me?.name)} can't make *${formatDay(day)}, ${hourLabel(slot.hour)}*. It's *NOT COVERED*.\n${who}`);
   const posted = await rosterThread(cfg, slack, day, msg.text, msg.blocks);
   if (posted?.ts) await store.addCoverMessage({ client: cfg.client, day, hour: slot.hour, channel: posted.channel, ts: posted.ts });
   return { ok: true, message: `Released ${hourLabel(slot.hour)}. It's marked not covered and the free people were tagged.` };
@@ -657,7 +663,9 @@ export async function clearCoverMessages(cfg, slack, day) {
 // Hourly housekeeping: today's covered/finished requests plus anything left from earlier days.
 export async function sweepCoverMessages(cfg, slack, now = Date.now(), team) {
   const today = dateKey(now, cfg.timezone);
-  await clearCoverMessages(cfg, slack, today);
+  // Every day that has cover requests, not just today: the planner fills future days too.
+  const days = new Set([today, ...(await store.coverMessageDays(cfg.client, today)).map(dayKey)]);
+  for (const d of days) await clearCoverMessages(cfg, slack, d);
   if (team) await refreshGapBoard(cfg, { slack, team }, today);
   for (const m of await store.staleCoverMessages(cfg.client, today)) {
     await slack.remove(m.channel, m.ts).catch(() => {});
@@ -968,22 +976,73 @@ export async function addToPool(cfg, ctx, { slackUserId, by, ghlEmail }) {
   return { ok: true, message: `Added <@${slackUserId}> (${u.name}) to the hot-swap pool. ${how} They'll be included from the next roster run.` };
 }
 
-export async function removeFromPool(cfg, ctx, { slackUserId, by }) {
+// Take someone out of the pool and hand their remaining hours to whoever is free right away.
+// Only their hours are refilled; nobody else's hours move. One dated summary goes to the
+// channel (who took each hour, and what nobody could take); open hours get the day's gap board.
+export async function removeFromPool(cfg, ctx, { slackUserId, by, now = Date.now() }) {
   const person = ctx.team.people.find((p) => p.slackUserId === slackUserId);
   if (!person) return { ok: true, message: `<@${slackUserId}> isn't in the hot-swap pool, so there's nothing to remove.` };
   const u = { ghlUserId: person.ghlUserId, name: person.name, email: (person.email || '').toLowerCase() };
   await store.setPoolOverride({ client: cfg.client, ghlUserId: u.ghlUserId, action: 'remove', name: u.name, email: u.email, slackUserId, changedBy: by });
-  // Free their remaining on-call hours so they show as NOT COVERED with a cover button.
-  const today = dateKey(Date.now(), cfg.timezone);
+  const team = { ...ctx.team, people: ctx.team.people.filter((p) => p.ghlUserId !== u.ghlUserId) };
+
+  // Free their hours that haven't ended (on-call appointment deleted, slot released).
+  const today = dateKey(now, cfg.timezone);
   const freed = [];
+  const errors = [];
   for (const slot of await store.futureSlotsFor(cfg.client, u.ghlUserId, today)) {
-    const day = typeof slot.day === 'string' ? slot.day.slice(0, 10) : dateKey(new Date(slot.day).getTime() + 12 * HOUR, 'UTC');
-    if (hourStart(day, slot.hour, cfg.timezone) + HOUR <= Date.now()) continue;
-    const r = await releaseHour(cfg, { ...ctx, day, slotId: slot.id, slackUserId: by });
-    if (r.ok) freed.push(`${formatDay(day)} ${hourLabel(slot.hour)}`);
+    const day = dayKey(slot.day);
+    if (hourStart(day, slot.hour, cfg.timezone) + HOUR <= now) continue;
+    try {
+      if (slot.block_event_id) await ctx.ghl.deleteEvent(slot.block_event_id);
+      if (await store.releaseSlot(slot.id)) freed.push({ day, hour: slot.hour });
+    } catch (e) {
+      errors.push(`${formatDay(day)} ${hourLabel(slot.hour)}: ${e.message}`);
+    }
   }
-  return { ok: true, message: `Removed <@${slackUserId}> (${u.name}) from the hot-swap pool.${freed.length ? ` Freed their hours: ${freed.join(', ')}.` : ''}` };
+  const sync = await ctx.ghl.setCalendarTeam(cfg.ghl.onCall.calendarId, team.people.map((p) => p.ghlUserId))
+    .catch((e) => ({ error: e.message }));
+  if (sync.error) errors.push(`Hot Swap On-Call calendar team: ${sync.error}`);
+
+  let filled = [];
+  if (freed.length) {
+    const days = [...new Set(freed.map((f) => f.day))].sort();
+    const r = await buildRoster(cfg, { ghl: ctx.ghl, team, day: days[0], days, apply: true, fillOnly: true, now });
+    errors.push(...r.errors);
+    const rosters = new Map();
+    for (const d of days) rosters.set(d, await currentRoster(cfg, d));
+    filled = freed.map((f) => ({ ...f, ids: (rosters.get(f.day).get(f.hour) || []).map((s) => s.ghl_user_id) }));
+    for (const d of days) {
+      await refreshRosterMessage(cfg, { slack: ctx.slack, team, day: d }).catch((e) => errors.push(`Roster post ${formatDay(d)}: ${e.message}`));
+      await clearCoverMessages(cfg, ctx.slack, d).catch((e) => errors.push(`Cover messages ${formatDay(d)}: ${e.message}`));
+      if (filled.some((f) => f.day === d && !f.ids.length)) {
+        await refreshGapBoard(cfg, { slack: ctx.slack, team }, d, { post: true }).catch((e) => errors.push(`Gap board ${formatDay(d)}: ${e.message}`));
+      }
+    }
+    await ctx.slack.post(cfg.slack.channelId, removalSummary(team, u.name, filled)).catch((e) => errors.push(`Summary post: ${e.message}`));
+  }
+  const problems = errors.length ? `\nProblems:\n• ${errors.join('\n• ')}` : '';
+  return { ok: true, message: `Removed <@${slackUserId}> (${u.name}) from the hot-swap pool.${freed.length ? `\n${removalSummary(team, u.name, filled, { tag: false })}` : ' They had no upcoming hours.'}${problems}` };
 }
+
+// "Riley is out of the hot-swap pool. Their hours were handed out:" with one dated line per hour.
+// Tags the people who picked up an hour (it's news to them); tag=false for the manager's copy.
+export function removalSummary(team, name, filled, { tag = true } = {}) {
+  const who = (id) => {
+    const p = team.byId.get(id);
+    return tag ? mention(p?.slackUserId, p?.name || id) : (p?.name || id);
+  };
+  const first = String(name || '').split(' ')[0] || 'They';
+  const lines = [...filled]
+    .sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : a.hour - b.hour))
+    .map((f) => `• ${formatDay(f.day)}, ${hourLabel(f.hour)} ET: ${f.ids.length ? f.ids.map(who).join(', ') : '⚠️ *NOT COVERED* (nobody is free)'}`);
+  const open = filled.filter((f) => !f.ids.length).length;
+  const tail = open ? `\n${open === 1 ? 'That hour needs' : `Those ${open} hours need`} someone. Use the cover post for that day.` : '';
+  return `*${first} is out of the hot-swap pool.* Their on-call hours were handed out:\n${lines.join('\n')}${tail}`;
+}
+
+// A DATE column comes back as 'YYYY-MM-DD' or a Date at midnight UTC.
+const dayKey = (d) => (typeof d === 'string' ? d.slice(0, 10) : dateKey(new Date(d).getTime() + 12 * HOUR, 'UTC'));
 
 export function describePool(team) {
   const lines = team.people.map((p) => `• ${p.slackUserId ? `<@${p.slackUserId}>` : p.name} (${p.role})`);

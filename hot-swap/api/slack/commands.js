@@ -32,7 +32,7 @@ const HELP = [
   '',
   '*Manager*',
   '• `/hotswap today` / `/hotswap tomorrow`: build or refresh the roster now (fills open hours, keeps existing assignments).',
-  '• `/hotswap add @name` / `/hotswap remove @name`: add someone to the pool (e.g. a setter) or take them out (frees their hours). If their Slack email isn\'t their GHL email: `/hotswap add @name as their-ghl@email.com`.',
+  '• `/hotswap add @name` / `/hotswap remove @name`: add someone to the pool (e.g. a setter) or take them out (their hours go straight to whoever is free). If their Slack email isn\'t their GHL email: `/hotswap add @name as their-ghl@email.com`.',
   '• `/hotswap insights` (or `/hotswap insights 30`): coverage, swap and claim stats for the last 7 (or N) days.',
   '• `/hotswap assign @name 3pm` (add `tomorrow` for tomorrow): put someone on call for an hour. On a hot-swap request, use *Manager: assign to…* to give the call to someone.',
   '• `/hotswap dates`: turn coverage off or change the hours for a date (holidays) or every week on a weekday (weekends).',
