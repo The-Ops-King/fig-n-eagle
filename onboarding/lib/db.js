@@ -61,6 +61,11 @@ export function neonStore(client) {
         AND status IN ('sent', 'submitted') ORDER BY received_at LIMIT 1`;
       return rows[0] || null;
     },
+    // Payments that started a sale (form sent, waiting, failed or done) since an ISO time.
+    async recent(since) {
+      return q`SELECT * FROM payments WHERE client = ${client} AND status IN ('received', 'error', 'sent', 'submitted')
+        AND COALESCE(paid_at, received_at) >= ${since} ORDER BY COALESCE(paid_at, received_at) DESC LIMIT 200`;
+    },
     async openForms() {
       return q`SELECT * FROM payments WHERE client = ${client} AND status = 'sent' ORDER BY form_sent_at`;
     },

@@ -78,9 +78,10 @@
     "$997 Deposit"
   ],
   "intervals": [
-    "month",
+    "week",
     "2 weeks",
-    "week"
+    "month",
+    "2 months"
   ],
   "slack": {
     "exceptionsChannelId": null,
@@ -90,6 +91,22 @@
     },
     "slackUserIds": {
       "7fKkZ3NDlColMJRkflND": "U0AHHCVRH9R"
+    }
+  },
+  "payment": {
+    "financing": [
+      "Klarna",
+      "Split-It",
+      "Clarity"
+    ],
+    "deposit": {
+      "amount": 997,
+      "paymentType": "$997 Deposit"
+    },
+    "paymentTypeByCount": {
+      "1": "PIF",
+      "2": "2- Pay",
+      "3": "3-Pay"
     }
   }
 }

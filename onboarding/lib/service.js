@@ -2,7 +2,9 @@
 // so tests can run it against fakes.
 import { normalizePayment, isFirstPayment, programFor } from './whop.js';
 import { fieldValue, contactIdFromUrl, contactName } from './ghl.js';
-import { checkPlan, termsText, money, toCents, planLabel } from './terms.js';
+import { paymentOptions, buildPlan, termsText, money, planLabel } from './terms.js';
+import { paymentSettings } from './config.js';
+import { randomBytes } from 'node:crypto';
 import { makeToken } from './token.js';
 import { formBlocks } from './slack.js';
 import { workingMsBetween, endOfNextBusinessDay, formatDateTime } from './time.js';
@@ -13,8 +15,11 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const now = (deps) => (deps.now ? deps.now() : Date.now());
 const parseRaw = (row) => (typeof row.raw === 'string' ? JSON.parse(row.raw) : row.raw);
-export const formUrl = (deps, paymentId) =>
-  `${deps.baseUrl}/api/form?t=${encodeURIComponent(makeToken(paymentId, { secret: deps.secret, now: now(deps) }))}`;
+// One signed team link opens the payment list; ?p= opens one payment's form (p=new: no payment on file).
+export const TEAM = 'team';
+export const teamToken = (deps) => makeToken(TEAM, { secret: deps.secret, now: now(deps), days: 365 });
+export const homeUrl = (deps) => `${deps.baseUrl}/api/form?t=${encodeURIComponent(teamToken(deps))}`;
+export const formUrl = (deps, paymentId) => `${homeUrl(deps)}&p=${encodeURIComponent(paymentId)}`;
 
 // ---------------------------------------------------------------- people
 
@@ -167,6 +172,46 @@ function dealView(deps, d, users) {
   };
 }
 
+// The first page: recent first payments still waiting for a form, newest first, and the last few done.
+export async function homeState(deps, { days = 30 } = {}) {
+  const { cfg, ghl, store } = deps;
+  const since = new Date(now(deps) - days * 24 * HOUR).toISOString();
+  const rows = await store.recent(since);
+  const users = await ghl.users().catch(() => []);
+  const view = (r) => {
+    const p = normalizePayment(parseRaw(r));
+    return {
+      id: r.id, name: p.name || r.name, email: p.email || r.email, amountCents: p.amountCents ?? r.amount_cents,
+      paidAt: p.paidAt, program: cfg.programs.find((x) => x.key === r.program_key)?.name || p.productTitle || null,
+      closer: userName(users, r.closer_user_id), status: r.status, submittedAt: r.submitted_at || null,
+      manual: Boolean(parseRaw(r).manual),
+    };
+  };
+  const byPaid = (a, b) => Date.parse(b.paidAt || 0) - Date.parse(a.paidAt || 0);
+  return {
+    open: rows.filter((r) => ['received', 'error', 'sent'].includes(r.status)).map(view).sort(byPaid),
+    done: rows.filter((r) => r.status === 'submitted').map(view).sort((a, b) => Date.parse(b.submittedAt) - Date.parse(a.submittedAt)).slice(0, 10),
+  };
+}
+
+const formOptions = (cfg, users) => ({
+  programs: cfg.programs.map((p) => ({ key: p.key, name: p.name, presets: p.presets })),
+  payment: paymentSettings(cfg),
+  intervals: cfg.intervals || [],
+  closers: users.filter((u) => !cfg.ghl.notClosers.includes(u.id))
+    .map((u) => ({ id: u.id, name: userName(users, u.id) }))
+    .sort((a, b) => a.name.localeCompare(b.name)),
+});
+
+// The form with no payment on file (the payment didn't come through Whop, or didn't match).
+export async function newFormState(deps) {
+  const users = await deps.ghl.users();
+  return {
+    status: 'new', submitted: null, payment: null, programKey: null, contact: null, deals: [], dealId: null,
+    closerId: null, partner: {}, options: formOptions(deps.cfg, users),
+  };
+}
+
 // Everything the form page needs to render, for one payment.
 export async function formState(deps, paymentId) {
   const { cfg, ghl, store } = deps;
@@ -201,14 +246,7 @@ export async function formState(deps, paymentId) {
         phone: saved.phone || meta.partner_phone || meta.spouse_phone || null,
       };
     })(),
-    options: {
-      programs: cfg.programs.map((p) => ({ key: p.key, name: p.name, presets: p.presets })),
-      paymentTypes: cfg.paymentTypes,
-      intervals: cfg.intervals || [],
-      closers: users.filter((u) => !cfg.ghl.notClosers.includes(u.id))
-        .map((u) => ({ id: u.id, name: userName(users, u.id) }))
-        .sort((a, b) => a.name.localeCompare(b.name)),
-    },
+    options: formOptions(cfg, users),
   };
 }
 
@@ -251,24 +289,35 @@ export class FormError extends Error {
 
 // Validates the closer's answers, writes them to the deal and moves it to "Won Pending Contract",
 // which starts the GHL workflow that sends the agreement.
+// paymentId 'new' = no payment on file: the closer enters the date, and the plan's first payment is
+// the amount collected; a payment row is created only once everything checks out.
 export async function submitForm(deps, paymentId, body) {
   const { cfg, ghl, store } = deps;
   const f = cfg.ghl.fields;
-  const row = await store.get(paymentId);
-  if (!row) throw new FormError(['This form no longer exists.'], 404);
-  if (row.status === 'submitted') throw new FormError(['This form was already submitted.'], 409);
-  if (!['sent', 'error', 'received'].includes(row.status)) throw new FormError([`This payment doesn't need a form (${row.reason || row.status}).`], 409);
+  const manual = paymentId === 'new';
+  const row = manual ? null : await store.get(paymentId);
+  if (!manual) {
+    if (!row) throw new FormError(['This form no longer exists.'], 404);
+    if (row.status === 'submitted') throw new FormError(['This form was already submitted.'], 409);
+    if (!['sent', 'error', 'received'].includes(row.status)) throw new FormError([`This payment doesn't need a form (${row.reason || row.status}).`], 409);
+  }
   const missing = ['paymentTerms', 'program'].filter((k) => !f[k]);
   if (missing.length) throw new FormError([`The app isn't fully set up yet (deal field ids missing: ${missing.join(', ')}).`], 500);
 
   const errors = [];
-  const payment = normalizePayment(parseRaw(row));
   const program = cfg.programs.find((p) => p.key === body.programKey);
   if (!program) errors.push('Pick the program.');
-  if (!cfg.paymentTypes.includes(body.paymentType)) errors.push('Pick the payment type.');
   const users = await ghl.users();
   if (!body.contactId) errors.push('Pick the client.');
   if (!body.dealId) errors.push('Pick the deal.');
+
+  let payment = manual ? null : normalizePayment(parseRaw(row));
+  let paidAt = payment?.paidAt || null;
+  if (manual) {
+    const d = String(body.paidDate || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !Number.isFinite(Date.parse(d))) errors.push('Enter the date the payment was collected.');
+    else paidAt = new Date(`${d}T12:00:00Z`).toISOString(); // noon UTC keeps the calendar day in US time zones
+  }
 
   const trim = (x) => String(x || '').trim();
   const partner = { firstName: trim(body.partnerFirstName), lastName: trim(body.partnerLastName), email: trim(body.partnerEmail).toLowerCase(), phone: trim(body.partnerPhone) };
@@ -277,8 +326,11 @@ export async function submitForm(deps, paymentId, body) {
     if (!EMAIL.test(partner.email)) errors.push("Enter the second parent's email, or tick \"No second parent\".");
   }
 
-  const plan = checkPlan({ rows: body.rows, totalCents: toCents(body.total), paidCents: payment.amountCents, intervals: cfg.intervals || [] });
-  errors.push(...plan.errors);
+  const settings = paymentSettings(cfg);
+  const option = program ? paymentOptions(program, settings).find((o) => o.key === body.optionKey) : null;
+  const plan = buildPlan({ option, input: { total: body.total, rows: body.rows }, paidCents: payment?.amountCents ?? null,
+    intervals: cfg.intervals || [], paymentTypeByCount: settings.paymentTypeByCount });
+  if (program) errors.push(...plan.errors);
 
   let deal = null;
   if (body.dealId) {
@@ -289,21 +341,36 @@ export async function submitForm(deps, paymentId, body) {
   if (!closer) errors.push('Pick the closer.');
   if (errors.length) throw new FormError(errors);
 
-  if (deal.id !== row.deal_id) {
+  if (manual || deal.id !== row.deal_id) {
     const other = await store.formForDeal(deal.id, paymentId);
     if (other?.status === 'submitted') throw new FormError(['A form was already submitted for this deal.'], 409);
+    // Filling in a form without a payment while this client's Whop payment waits in the list would leave that one open.
+    if (manual && other) throw new FormError([`This client has a payment waiting in the list (${other.name || other.email || other.id}). Open that one instead.`], 409);
   }
 
-  const terms = termsText({ rows: plan.rows, totalCents: plan.totalCents, firstPaidAt: payment.paidAt, timeZone: cfg.timezone });
+  // No payment on file: record one, so the list, the audit trail and duplicate checks all see it.
+  if (manual) {
+    const contact = await ghl.contact(body.contactId);
+    paymentId = `manual_${randomBytes(6).toString('hex')}`;
+    const raw = { manual: true, data: {
+      id: paymentId, billing_reason: 'manual', total: { amount: (plan.rows[0].amountCents / 100).toFixed(2), currency: 'usd' },
+      customer_email: contact?.email || null, user: { name: contact ? contactName(contact) : null }, paid_at: paidAt,
+    } };
+    payment = normalizePayment(raw);
+    await store.insertPayment(payment, JSON.stringify(raw));
+  }
+
+  const terms = termsText(plan, { paidAt, timeZone: cfg.timezone });
   const dollars = (c) => Math.round(c) / 100;
+  const collected = manual ? plan.rows[0].amountCents : payment.amountCents;
   const customFields = {};
-  const put = (key, value) => { if (f[key]) customFields[f[key]] = value; };
+  const put = (key, value) => { if (f[key] && value != null) customFields[f[key]] = value; };
   put('program', program.name);
-  put('paymentType', body.paymentType);
+  put('paymentType', plan.paymentType);
   put('paymentTerms', terms);
-  put('paymentPlan', JSON.stringify(plan.rows));
+  put('paymentPlan', JSON.stringify({ kind: plan.kind, provider: plan.provider, rows: plan.rows }));
   put('totalInvestment', dollars(plan.totalCents));
-  if (f.cashCollected && fieldValue(deal, f.cashCollected) == null && payment.amountCents) put('cashCollected', dollars(payment.amountCents));
+  if (f.cashCollected && fieldValue(deal, f.cashCollected) == null && collected) put('cashCollected', dollars(collected));
 
   await ghl.updateOpportunity(deal.id, {
     pipelineId: cfg.ghl.salesPipelineId,
@@ -325,23 +392,23 @@ export async function submitForm(deps, paymentId, body) {
   const closerName = userName(users, closer.id);
   const note = [
     `Closer form submitted (onboarding app).`,
-    `Program: ${program.name}. Payment type: ${body.paymentType}. Plan: ${planLabel(plan.rows)}.`,
+    `Program: ${program.name}. Payment option: ${option.label}${plan.paymentType ? ` (${plan.paymentType})` : ''}. Plan: ${planLabel(plan.rows)}.`,
     terms,
     body.noPartner ? 'No second parent.' : `Second parent: ${[partner.firstName, partner.lastName].filter(Boolean).join(' ')}, ${partner.email}${partner.phone ? `, ${partner.phone}` : ''}.`,
-    `Closer: ${closerName}. Whop payment ${payment.id}.`,
+    `Closer: ${closerName}. ${manual ? 'No payment on file; entered by the closer.' : `Whop payment ${payment.id}.`}`,
   ].join('\n');
   await ghl.addNote(body.contactId, note).catch((e) => console.error('note failed', e));
 
   const submission = {
-    contactId: body.contactId, dealId: deal.id, programKey: program.key, paymentType: body.paymentType,
-    rows: plan.rows, totalCents: plan.totalCents, terms, partner: body.noPartner ? null : partner,
-    closer: closerName, by: body.submittedBy || null, warnings: plan.warnings,
+    contactId: body.contactId, dealId: deal.id, programKey: program.key, option: option.key, paymentType: plan.paymentType,
+    kind: plan.kind, provider: plan.provider, rows: plan.rows, totalCents: plan.totalCents, terms,
+    partner: body.noPartner ? null : partner, closer: closerName, warnings: plan.warnings,
   };
   await store.update(paymentId, {
     status: 'submitted', submitted_at: new Date(now(deps)).toISOString(), submission,
     contact_id: body.contactId, deal_id: deal.id, program_key: program.key, closer_user_id: closer.id,
   });
-  return { ok: true, terms, warnings: plan.warnings };
+  return { ok: true, paymentId, terms, warnings: plan.warnings };
 }
 
 // ---------------------------------------------------------------- workflow 5: retries and nudges

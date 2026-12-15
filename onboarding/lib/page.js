@@ -52,8 +52,6 @@ button { font:inherit; font-weight:700; border-radius:var(--radius); padding:10p
 .ghost { background:transparent; color:var(--text); border-color:var(--hairline-strong); }
 .ghost:hover { border-color:var(--accent); color:var(--accent); }
 .link { background:none; border:none; padding:0; color:var(--accent); font-weight:500; text-decoration:underline; }
-.row { display:grid; grid-template-columns:110px 1fr 1fr 36px; gap:8px; align-items:end; margin-bottom:8px; }
-.row .x { padding:10px 0; width:36px; }
 .picked { border:1px solid var(--accent); background:var(--accent-soft); border-radius:var(--radius-sm); padding:12px 14px; }
 .option { display:block; width:100%; text-align:left; font-weight:500; background:var(--surface); border:1px solid var(--hairline); border-radius:var(--radius-sm); padding:10px 14px; margin-bottom:8px; }
 .option:hover { border-color:var(--accent); }
@@ -68,6 +66,19 @@ button { font:inherit; font-weight:700; border-radius:var(--radius); padding:10p
 .check input { width:auto; }
 .actions { display:flex; gap:12px; align-items:center; }
 .hidden { display:none; }
+.back { display:inline-block; margin:-8px 0 16px; font-size:14px; }
+.pay { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px 16px; align-items:center; text-decoration:none; color:var(--text); background:var(--surface); border:1px solid var(--hairline); border-radius:var(--radius-sm); padding:12px 16px; margin-bottom:8px; }
+.pay:hover { border-color:var(--accent); }
+.pay strong { font-weight:700; }
+.pay .amt { font-weight:700; text-align:right; font-variant-numeric:tabular-nums; }
+.pay small { color:var(--subtle); font-size:13px; }
+.pay.done { opacity:.7; }
+.tag { display:inline-block; font-size:12px; font-weight:500; border-radius:999px; padding:1px 8px; margin-left:6px; background:var(--warn-soft); color:var(--warn); }
+.summary { font-weight:700; font-size:17px; color:var(--heading); }
+.prow { display:grid; grid-template-columns:90px minmax(0,1fr) minmax(0,1.2fr) 36px; gap:8px; align-items:end; margin-bottom:8px; }
+.prow .x { padding:10px 0; width:36px; }
+.prow .fixed { padding:10px 0; font-weight:500; }
+@media (max-width:560px) { .prow { grid-template-columns:70px minmax(0,1fr) 36px; } .prow .iv { grid-column:1 / 3; } }
 `;
 
 function shell(title, body, script = '') {
@@ -87,11 +98,31 @@ export function renderMessage(title, text) {
   return shell(title, `<div class="card"><p>${esc(text)}</p></div>`);
 }
 
-export function renderForm(state, { token, timeZone }) {
+const fmt = (iso, timeZone) => (iso ? new Intl.DateTimeFormat('en-US', { timeZone, month: 'short', day: 'numeric' }).format(new Date(iso)) : '');
+const usd = (c) => (c == null ? '' : '$' + (c / 100).toLocaleString('en-US', { maximumFractionDigits: 2 }));
+
+// First page: which payment is this form for?
+export function renderHome({ open, done }, { token, timeZone }) {
+  const link = (id) => `/api/form?t=${encodeURIComponent(token)}&p=${encodeURIComponent(id)}`;
+  const item = (x, isDone) => `<a class="pay${isDone ? ' done' : ''}" href="${esc(link(x.id))}">
+  <div><strong>${esc(x.name || x.email || 'Unknown buyer')}</strong>${x.status === 'error' ? '<span class="tag">needs a look</span>' : ''}
+  <br><small>${esc([x.program, x.email, isDone ? `submitted ${fmt(x.submittedAt, timeZone)}` : (x.closer ? `closer ${x.closer}` : 'no closer matched')].filter(Boolean).join(' · '))}</small></div>
+  <div class="amt">${esc(usd(x.amountCents))}<br><small>${esc(x.manual ? 'no payment on file' : `paid ${fmt(x.paidAt, timeZone)}`)}</small></div></a>`;
   const body = `
-<p class="lede" style="margin:-12px 0 24px">Confirm the sale so the agreement can go out. Everything here is written to the client's deal in GHL.</p>
+<p class="lede" style="margin:-12px 0 24px">Pick the payment you closed. Payments from Whop show up here as they come in.</p>
+<div class="card"><h2>Waiting for a form</h2>
+${open.length ? open.map((x) => item(x, false)).join('') : '<p class="hint">No payments waiting.</p>'}
+<div style="margin-top:16px"><a class="ghost" style="display:inline-block;text-decoration:none;border-radius:10px;padding:10px 18px;border:1px solid var(--hairline-strong)" href="${esc(link('new'))}">Payment not listed? Fill in the form without it</a></div></div>
+${done.length ? `<div class="card"><h2>Recently submitted</h2>${done.map((x) => item(x, true)).join('')}</div>` : ''}`;
+  return shell('Closer form', body);
+}
+
+export function renderForm(state, { token, paymentId, timeZone }) {
+  const body = `
+<a class="back" href="/api/form?t=${esc(encodeURIComponent(token))}">&larr; All payments</a>
+<p class="lede" style="margin:-4px 0 24px">Confirm the sale so the agreement can go out. Everything here is written to the client's deal in GHL.</p>
 <div id="app"></div>
-<script type="application/json" id="state">${safeJson({ ...state, token, timeZone })}</script>`;
+<script type="application/json" id="state">${safeJson({ ...state, token, paymentId, timeZone })}</script>`;
   return shell('Closer form', body, `<script>${TERMS_JS}\n${CLIENT_JS}</script>`);
 }
 
@@ -130,24 +161,56 @@ const CLIENT_JS = String.raw`
     return;
   }
 
-  const P = S.payment;
+  const P = S.payment; // null when there is no payment on file
+  const todayISO = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
   const firstDeal = S.deals.find((d) => d.id === S.dealId);
   const pre = (firstDeal && firstDeal.prefill) || {};
   const v = {
     contact: S.contact, deals: S.deals, dealId: S.dealId, closerId: S.closerId,
-    programKey: pre.programKey || S.programKey || '', paymentType: pre.paymentType || '',
-    total: pre.total ? String(pre.total) : '', preset: '', rows: [{ count: 1, amount: dollars(P.amountCents), interval: '' }],
+    programKey: pre.programKey || S.programKey || '', optionKey: '', total: '', rows: [],
+    paidDate: todayISO(),
     partnerFirstName: S.partner.firstName || '', partnerLastName: S.partner.lastName || '',
     partnerEmail: S.partner.email || '', partnerPhone: S.partner.phone || '', noPartner: false,
     results: null, searching: false, errors: [], sending: false, done: null,
   };
   const program = () => S.options.programs.find((p) => p.key === v.programKey);
+  const options = () => paymentOptions(program(), S.options.payment);
+  const option = () => options().find((o) => o.key === v.optionKey);
   const deal = () => v.deals.find((d) => d.id === v.dealId);
+  const paidCents = P ? P.amountCents : null;
+
+  // Best guess at the payment option: the one preset that starts with what was charged, else the
+  // one option matching the deal's Payment Type. Never guesses between two.
+  function guessOption(paymentType) {
+    const opts = options();
+    const byCharge = paidCents ? opts.filter((o) => o.kind === 'plan' && o.rows[0].amountCents === paidCents) : [];
+    const byType = paymentType ? opts.filter((o) => o.paymentType === paymentType) : [];
+    const pick = byCharge.length === 1 ? byCharge[0] : byType.length === 1 ? byType[0] : null;
+    if (pick) setOption(pick.key, true);
+  }
+  function setOption(key, quiet) {
+    v.optionKey = key;
+    const o = option();
+    if (!o) { v.rows = []; return quiet || render(); }
+    if (o.kind === 'full' || o.kind === 'financing') v.total = v.total || (pre.total ? String(pre.total) : paidCents ? dollars(paidCents) : '');
+    if (o.kind === 'custom') {
+      const first = o.deposit || paidCents || null;
+      v.rows = [{ count: 1, amount: first ? dollars(first) : '', interval: '' }, { count: 1, amount: '', interval: 'month' }];
+    }
+    if (!quiet) render();
+  }
+  function editAsCustom() {
+    const o = option();
+    v.optionKey = 'custom';
+    v.rows = customRowsFrom(o.rows).map((r) => ({ count: r.count, amount: dollars(r.amountCents), interval: r.interval }));
+    render();
+  }
+  if (v.programKey) guessOption(pre.paymentType);
 
   function plan() {
-    const rows = v.rows.map((r) => ({ count: Number(r.count), amount: r.amount, interval: r.interval }));
-    return checkPlan({ rows, totalCents: toCents(v.total), paidCents: P.amountCents, intervals: S.options.intervals });
+    return buildPlan({ option: option(), input: { total: v.total, rows: v.rows }, paidCents, intervals: S.options.intervals, paymentTypeByCount: S.options.payment.paymentTypeByCount });
   }
+  const paidAtForText = () => (P ? P.paidAt : v.paidDate ? v.paidDate + 'T12:00:00Z' : null);
 
   async function pickContact(c) {
     v.contact = c; v.results = null; v.deals = []; v.dealId = null; render();
@@ -164,9 +227,9 @@ const CLIENT_JS = String.raw`
   function chooseDeal(d) {
     v.dealId = d.id;
     const p = d.prefill || {};
-    if (p.paymentType) v.paymentType = p.paymentType;
-    if (p.programKey) v.programKey = p.programKey;
+    if (p.programKey && p.programKey !== v.programKey) { v.programKey = p.programKey; v.optionKey = ''; }
     if (p.total && !v.total) v.total = String(p.total);
+    if (!v.optionKey && v.programKey) guessOption(p.paymentType);
     render();
   }
   async function search(q) {
@@ -178,9 +241,9 @@ const CLIENT_JS = String.raw`
   async function submit() {
     v.sending = true; v.errors = []; render();
     try {
-      const res = await api('/api/form/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+      const res = await api('/api/form/submit?p=' + encodeURIComponent(S.paymentId), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
         contactId: v.contact && v.contact.id, dealId: v.dealId, closerId: v.closerId, programKey: v.programKey,
-        paymentType: v.paymentType, total: v.total, rows: v.rows, noPartner: v.noPartner,
+        optionKey: v.optionKey, total: v.total, rows: v.rows, paidDate: P ? undefined : v.paidDate, noPartner: v.noPartner,
         partnerFirstName: v.partnerFirstName, partnerLastName: v.partnerLastName, partnerEmail: v.partnerEmail, partnerPhone: v.partnerPhone,
       }) });
       v.done = res;
@@ -190,12 +253,18 @@ const CLIENT_JS = String.raw`
 
   // Inputs keep focus across renders: only the parts that depend on them are rebuilt.
   const field = (label, input, hint) => h('div', { class: 'field' }, h('label', null, label), input, hint ? h('p', { class: 'hint' }, hint) : null);
-  const select = (value, options, onchange, attrs) => h('select', Object.assign({ onchange: (e) => onchange(e.target.value) }, attrs || {}),
-    options.map(([val, text]) => { const o = h('option', { value: val }, text); if (val === value) o.selected = true; return o; }));
+  const select = (value, opts, onchange, attrs) => h('select', Object.assign({ onchange: (e) => onchange(e.target.value) }, attrs || {}),
+    opts.map(([val, text]) => { const o = h('option', { value: val }, text); if (val === value) o.selected = true; return o; }));
   const text = (key, attrs) => h('input', Object.assign({ value: v[key], oninput: (e) => { v[key] = e.target.value; refresh(); } }, attrs || {}));
 
   const kv = (k, val) => h('div', null, h('div', { class: 'k' }, k), h('div', { class: 'v num' }, val));
   function paymentCard() {
+    if (!P) {
+      return h('div', { class: 'card' },
+        h('p', { class: 'eyebrow' }, 'Payment'),
+        h('p', { style: 'margin:0 0 16px' }, 'No payment on file for this form. The first payment in the plan below is what you collected.'),
+        h('div', { class: 'grid' }, field('Date collected', text('paidDate', { type: 'date', max: todayISO() }))));
+    }
     return h('div', { class: 'card' },
       h('p', { class: 'eyebrow' }, 'Payment'),
       h('div', { class: 'grid kv' },
@@ -204,7 +273,6 @@ const CLIENT_JS = String.raw`
         kv('Product', P.product || 'Unknown'),
         kv('Paid', (P.amountCents != null ? money(P.amountCents) : 'Unknown') + ' on ' + fmtDay(P.paidAt))));
   }
-
   function clientCard() {
     const c = v.contact;
     const box = c
@@ -243,66 +311,68 @@ const CLIENT_JS = String.raw`
   }
 
   let previewEl, checksEl, rowsEl;
+  const ivLabel = (count, iv) => (Number(count) > 1 ? 'every ' + iv : (/^\d/.test(iv) ? iv : 'a ' + iv) + ' later');
   function planCard() {
-    const prog = program();
-    const presets = prog ? prog.presets : [];
+    const o = option();
     rowsEl = h('div');
     previewEl = h('div', { class: 'preview' });
     checksEl = h('div');
-    const presetSel = select(v.preset, [['', presets.length ? 'Pick a plan' : 'Custom']].concat(presets.map((p, i) => [String(i), p.label])).concat(presets.length ? [['custom', 'Custom']] : []), (x) => {
-      v.preset = x;
-      const p = presets[Number(x)];
-      if (p && x !== '' && x !== 'custom') {
-        v.rows = p.rows.map((r) => ({ count: r.count, amount: String(r.amount), interval: r.interval || '' }));
-        const sum = p.rows.reduce((s, r) => s + r.count * toCents(r.amount), 0);
-        v.total = dollars(sum);
-        render();
-      }
-    });
+    let body = null;
+    if (o && o.kind === 'plan') {
+      body = h('div', { class: 'field' },
+        h('div', { class: 'summary num' }, planLabel(o.rows) + ' = ' + money(o.rows.reduce((s2, r) => s2 + r.count * r.amountCents, 0))),
+        h('button', { type: 'button', class: 'link', style: 'margin-top:6px', onclick: editAsCustom }, 'Change amounts or dates'));
+    } else if (o && (o.kind === 'full' || o.kind === 'financing')) {
+      body = h('div', { class: 'grid' }, field('Total investment ($)', text('total', { inputmode: 'decimal', class: 'num', placeholder: 'e.g. 7000' })));
+    } else if (o && o.kind === 'custom') {
+      body = h('div', null, rowsEl,
+        h('button', { type: 'button', class: 'link', onclick: () => { v.rows.push({ count: 1, amount: '', interval: 'month' }); render(); } }, '+ Add payments'));
+    }
     const card = h('div', { class: 'card' },
       h('h2', null, 'Program and payment'),
       h('div', { class: 'grid' },
-        field('Program', select(v.programKey, [['', 'Pick the program']].concat(S.options.programs.map((p) => [p.key, p.name])), (x) => { v.programKey = x; v.preset = ''; render(); })),
-        field('Payment type', select(v.paymentType, [['', 'Pick the payment type']].concat(S.options.paymentTypes.map((t) => [t, t])), (x) => { v.paymentType = x; }))),
-      h('div', { class: 'grid' },
-        field('Total investment ($)', text('total', { inputmode: 'decimal', class: 'num', placeholder: 'e.g. 7000' })),
-        field('Payment plan', presetSel)),
-      h('label', null, 'Payments, in order (the first row starts with the payment already made)'),
-      rowsEl,
-      h('button', { type: 'button', class: 'link', onclick: () => { v.rows.push({ count: 1, amount: '', interval: '' }); v.preset = 'custom'; render(); } }, '+ Add payments'),
-      h('div', { style: 'margin-top:20px' }, h('label', null, 'What the agreement will say'), previewEl, checksEl));
-    drawRows();
+        field('Program', select(v.programKey, [['', 'Pick the program']].concat(S.options.programs.map((p) => [p.key, p.name])), (x) => { v.programKey = x; v.optionKey = ''; v.rows = []; if (x) guessOption(pre.paymentType); render(); })),
+        field('Payment option', select(v.optionKey, [['', v.programKey ? 'Pick how they are paying' : 'Pick the program first']].concat(options().map((x) => [x.key, x.label])), (x) => setOption(x), { disabled: !v.programKey }))),
+      body,
+      o ? h('div', { style: 'margin-top:20px' }, h('label', null, 'What the agreement will say'), previewEl, checksEl) : null);
+    if (o && o.kind === 'custom') drawRows();
     return card;
   }
   function drawRows() {
+    const iv = S.options.intervals;
     rowsEl.replaceChildren(...v.rows.map((r, i) => {
-      const edit = () => { v.preset = 'custom'; };
-      const count = h('input', { value: r.count, inputmode: 'numeric', class: 'num', oninput: (e) => { r.count = e.target.value; edit(); drawIntervals(); refresh(); } });
-      const amount = h('input', { value: r.amount, inputmode: 'decimal', class: 'num', placeholder: 'Amount ($)', oninput: (e) => { r.amount = e.target.value; edit(); refresh(); } });
-      const intervalWrap = h('div');
-      const drawIntervals = () => intervalWrap.replaceChildren(Number(r.count) > 1 && S.options.intervals.length
-        ? select(r.interval || S.options.intervals[0], S.options.intervals.map((x) => [x, 'every ' + x]), (x) => { r.interval = x; edit(); refresh(); })
-        : h('div', { class: 'hint', style: 'padding:10px 0' }, Number(r.count) > 1 ? '' : 'one-time'));
-      if (Number(r.count) > 1 && !r.interval) r.interval = S.options.intervals[0] || '';
-      drawIntervals();
-      const remove = v.rows.length > 1 ? h('button', { type: 'button', class: 'ghost x', title: 'Remove row', onclick: () => { v.rows.splice(i, 1); edit(); render(); } }, '×') : h('span');
-      return h('div', { class: 'row' },
-        h('div', null, i === 0 ? h('label', null, 'Payments') : null, count),
-        h('div', null, i === 0 ? h('label', null, 'Amount each ($)') : null, amount),
-        h('div', null, i === 0 ? h('label', null, 'How often') : null, intervalWrap),
-        remove);
+      const amount = h('input', { value: r.amount, inputmode: 'decimal', class: 'num', placeholder: 'Amount ($)', oninput: (e) => { r.amount = e.target.value; refresh(); } });
+      if (i === 0) {
+        return h('div', { class: 'prow' },
+          h('div', { class: 'fixed' }, 'Up front'),
+          h('div', null, amount), h('div', { class: 'iv' }), h('span'));
+      }
+      const ivWrap = h('div', { class: 'iv' });
+      const drawIv = () => ivWrap.replaceChildren(select(r.interval || iv[0], iv.map((x) => [x, ivLabel(r.count, x)]), (x) => { r.interval = x; refresh(); }));
+      if (!r.interval) r.interval = iv[0] || '';
+      drawIv();
+      const count = h('input', { value: r.count, inputmode: 'numeric', class: 'num', 'aria-label': 'Number of payments', oninput: (e) => { r.count = e.target.value; drawIv(); refresh(); } });
+      const remove = h('button', { type: 'button', class: 'ghost x', title: 'Remove', onclick: () => { v.rows.splice(i, 1); render(); } }, '×');
+      return h('div', { class: 'prow' },
+        h('div', null, i === 1 ? h('label', null, 'Payments') : null, count),
+        h('div', null, i === 1 ? h('label', null, 'Amount each ($)') : null, amount),
+        h('div', { class: 'iv' }, i === 1 ? h('label', null, 'When') : null, ivWrap),
+        v.rows.length > 2 ? remove : h('span'));
     }));
   }
 
   let submitBtn;
   function refresh() {
-    if (!previewEl) return;
     const pl = plan();
-    previewEl.textContent = pl.ok ? termsText({ rows: pl.rows, totalCents: pl.totalCents, firstPaidAt: P.paidAt, timeZone: S.timeZone }) : 'Fill in the total and payments to see the wording.';
-    checksEl.replaceChildren(
-      pl.errors.length && (v.total || v.rows.some((r) => r.amount)) ? h('div', { class: 'msg bad' }, h('ul', null, pl.errors.map((e) => h('li', null, e)))) : '',
-      pl.warnings.length ? h('div', { class: 'msg warn' }, pl.warnings.join(' ') + ' Check the first payment before submitting.') : '');
-    if (submitBtn) submitBtn.disabled = v.sending || !pl.ok;
+    if (previewEl) {
+      previewEl.textContent = pl.ok ? termsText(pl, { paidAt: paidAtForText(), timeZone: S.timeZone }) : 'Fill in the amounts to see the wording.';
+      const typed = v.total || v.rows.some((r, i) => i > 0 && r.amount);
+      checksEl.replaceChildren(
+        pl.errors.length && typed ? h('div', { class: 'msg bad' }, h('ul', null, pl.errors.map((e) => h('li', null, e)))) : '',
+        pl.ok && pl.warnings.length ? h('div', { class: 'msg warn' }, pl.warnings.join(' ') + ' Check before submitting.') : '',
+        pl.ok ? h('p', { class: 'hint' }, 'GHL Payment Type: ' + (pl.paymentType || 'left as is (no matching option)')) : '');
+    }
+    if (submitBtn) submitBtn.disabled = v.sending || !pl.ok || (!P && !v.paidDate);
   }
 
   function partnerCard() {
@@ -323,6 +393,7 @@ const CLIENT_JS = String.raw`
     if (v.done) {
       app.replaceChildren(h('div', { class: 'card' },
         h('h2', null, 'Submitted'),
+        h('p', null, h('a', { href: '/api/form?t=' + encodeURIComponent(S.token) }, 'Back to all payments')),
         h('p', null, 'The deal is now Won Pending Contract, and GHL is sending the agreement to ' + ((v.contact && v.contact.email) || 'the client') + '.'),
         h('div', { class: 'preview' }, v.done.terms),
         v.done.warnings && v.done.warnings.length ? h('div', { class: 'msg warn' }, v.done.warnings.join(' ')) : null));

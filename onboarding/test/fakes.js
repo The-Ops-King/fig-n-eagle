@@ -13,8 +13,9 @@ export function testConfig(over = {}) {
       contactFields: { partnerFirstName: 'p_first', partnerLastName: 'p_last', partnerEmail: 'p_email', partnerPhone: 'p_phone' },
     },
     whop: { webhookSecretEnv: 'W', firstPaymentReasons: ['subscription_create', 'one_time'] },
-    programs: [{ key: 'live', name: 'Mentor Family LIVE', whopProductIds: ['prod_live'], presets: [{ label: '2 x $3,500', rows: [{ count: 2, amount: 3500, interval: 'month' }] }] }],
-    paymentTypes: ['PIF', '2- Pay'], intervals: ['month'],
+    programs: [{ key: 'live', name: 'Mentor Family LIVE', whopProductIds: ['prod_live'], presets: [{ rows: [{ count: 1, amount: 7000 }] }, { rows: [{ count: 2, amount: 3500, interval: 'month' }] }] }],
+    paymentTypes: ['PIF', '2- Pay', '3-Pay', 'Klarna', '$997 Deposit'], intervals: ['week', '2 weeks', 'month'],
+    payment: { financing: ['Klarna'], deposit: { amount: 997, paymentType: '$997 Deposit' }, paymentTypeByCount: { 1: 'PIF', 2: '2- Pay', 3: '3-Pay' } },
     slack: { exceptionsChannelId: 'C_EXC', manager: { name: 'David', slackUserId: 'U_DAVID' }, slackUserIds: {} },
     ...over,
   };
@@ -71,12 +72,13 @@ export function memoryStore() {
     rows,
     async insertPayment(p, raw) {
       if (rows.has(p.id)) return false;
-      rows.set(p.id, { id: p.id, raw, status: 'received', attempts: 0, email: p.email, name: p.name, amount_cents: p.amountCents, received_at: new Date().toISOString() });
+      rows.set(p.id, { id: p.id, raw, status: 'received', attempts: 0, email: p.email, name: p.name, amount_cents: p.amountCents, paid_at: p.paidAt, received_at: new Date().toISOString() });
       return true;
     },
     async get(id) { return rows.get(id) ? { ...rows.get(id) } : null; },
     async update(id, patch) { Object.assign(rows.get(id), patch); },
     async formForDeal(dealId, exceptId) { return [...rows.values()].find((r) => r.deal_id === dealId && r.id !== exceptId && ['sent', 'submitted'].includes(r.status)) || null; },
+    async recent(since) { return [...rows.values()].filter((r) => ['received', 'error', 'sent', 'submitted'].includes(r.status) && (r.paid_at || r.received_at) >= since); },
     async openForms() { return [...rows.values()].filter((r) => r.status === 'sent'); },
     async retryable(max) { return [...rows.values()].filter((r) => ['received', 'error'].includes(r.status) && r.attempts < max); },
   };

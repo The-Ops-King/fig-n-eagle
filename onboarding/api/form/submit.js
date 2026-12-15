@@ -1,11 +1,12 @@
-// Form submission: POST ?t=<token> with a JSON body.
+// Form submission: POST ?t=<token>&p=<payment id or new> with a JSON body.
 import { deps } from '../../lib/context.js';
 import { submitForm, FormError } from '../../lib/service.js';
-import { paymentIdFrom, json } from './_auth.js';
+import { authorized, paymentParam, json } from './_auth.js';
 
 export async function POST(request) {
-  const id = paymentIdFrom(request);
-  if (!id) return json({ errors: ['This form link is invalid or has expired.'] }, 403);
+  if (!authorized(request)) return json({ errors: ['This link is invalid or has expired.'] }, 403);
+  const id = paymentParam(request);
+  if (!id) return json({ errors: ['Pick a payment first.'] }, 400);
   let body;
   try { body = await request.json(); } catch { return json({ errors: ['Bad request.'] }, 400); }
   try {

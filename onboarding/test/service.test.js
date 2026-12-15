@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizePayment } from '../lib/whop.js';
-import { processPayment, submitForm, formState, searchClients, runCron, FormError } from '../lib/service.js';
+import { processPayment, submitForm, formState, homeState, searchClients, runCron, FormError } from '../lib/service.js';
 import { readToken } from '../lib/token.js';
 import { testConfig, fakeGhl, fakeSlack, memoryStore, paymentEvent } from './fakes.js';
 
@@ -19,8 +19,7 @@ function setup({ ghl = fakeGhl(), slack = fakeSlack(), cfg = testConfig(), now =
 }
 
 const goodBody = (over = {}) => ({
-  contactId: 'c1', dealId: 'd1', closerId: 'vince', programKey: 'live', paymentType: '2- Pay', total: '7000',
-  rows: [{ count: 2, amount: '3500', interval: 'month' }], partnerFirstName: 'John', partnerLastName: 'Doe', partnerEmail: 'John@Example.com', ...over,
+  contactId: 'c1', dealId: 'd1', closerId: 'vince', programKey: 'live', optionKey: 'preset:1', partnerFirstName: 'John', partnerLastName: 'Doe', partnerEmail: 'John@Example.com', ...over,
 });
 
 test('first payment of a program DMs the deal owner a signed form link', async () => {
@@ -29,8 +28,9 @@ test('first payment of a program DMs the deal owner a signed form link', async (
   assert.equal(r.sent, true);
   assert.equal(slack.sent.length, 1);
   assert.equal(slack.sent[0].to, 'U_VINCE');
-  const url = slack.sent[0].blocks[1].elements[0].url;
-  assert.equal(readToken(new URL(url).searchParams.get('t'), { secret: 'sec', now: NOW }), 'pay_1');
+  const url = new URL(slack.sent[0].blocks[1].elements[0].url);
+  assert.equal(readToken(url.searchParams.get('t'), { secret: 'sec', now: NOW }), 'team');
+  assert.equal(url.searchParams.get('p'), 'pay_1');
   const row = await store.get('pay_1');
   assert.equal(row.status, 'sent');
   assert.equal(row.deal_id, 'd1');
@@ -124,7 +124,9 @@ test('submit writes the deal and moves it to Won Pending Contract without touchi
   assert.equal(id, 'd1');
   assert.equal(body.pipelineStageId, 'wpc');
   assert.equal(body.monetaryValue, 7000);
-  assert.equal(body.customFields.f_terms, 'Total investment of $7,000, paid as 2 payments of $3,500 (every month). First payment of $3,500 received on December 15, 2026.');
+  assert.equal(body.customFields.f_terms, 'Total investment of $7,000, paid as a payment plan: 2 payments of $3,500 every month, the first paid on December 15, 2026.');
+  assert.equal(body.customFields.f_ptype, '2- Pay');
+  assert.equal(body.customFields.f_total, 7000);
   assert.equal(body.assignedTo, undefined);
   const contactUpd = ghl.calls.find((c) => c[0] === 'updateContact');
   assert.deepEqual(contactUpd[2].customFields, { p_first: 'John', p_last: 'Doe', p_email: 'john@example.com' });
@@ -137,10 +139,11 @@ test('submit writes the deal and moves it to Won Pending Contract without touchi
 test('submit rejects bad input with every reason at once', async () => {
   const { receive, deps, ghl } = setup();
   await receive();
-  await assert.rejects(submitForm(deps, 'pay_1', goodBody({ total: '7500', partnerEmail: 'nope', paymentType: 'Bitcoin' })), (e) => {
-    assert.ok(e.errors.some((x) => /payment type/.test(x)));
+  await assert.rejects(submitForm(deps, 'pay_1', goodBody({ optionKey: 'custom', rows: [{ amount: '3500' }, { count: 2, amount: '', interval: 'fortnight' }], partnerEmail: 'nope', closerId: '' })), (e) => {
+    assert.ok(e.errors.some((x) => /Row 2: amount/.test(x)));
+    assert.ok(e.errors.some((x) => /Row 2: pick how often/.test(x)));
     assert.ok(e.errors.some((x) => /second parent's email/.test(x)));
-    assert.ok(e.errors.some((x) => /add up to \$7,000/.test(x)));
+    assert.ok(e.errors.some((x) => /Pick the closer/.test(x)));
     return true;
   });
   assert.equal(ghl.calls.filter((c) => c[2]?.pipelineStageId).length, 0);
@@ -202,4 +205,51 @@ test('one nudge after 3 working hours, then one escalation to David, then silenc
   setNow(Date.parse('2026-12-20T23:05:00Z'));
   await runCron(deps);
   assert.equal(slack.sent.length, 2);
+});
+
+test('custom plan and financing write the right terms and payment type', async () => {
+  const a = setup();
+  await a.receive(paymentEvent({ total: { amount: '1000.00', currency: 'usd' } }));
+  await submitForm(a.deps, 'pay_1', goodBody({ optionKey: 'custom', rows: [{ amount: '1000' }, { count: 2, amount: '2000', interval: 'month' }, { count: 1, amount: '1000', interval: 'month' }] }));
+  const body = a.ghl.calls.find((c) => c[2]?.pipelineStageId)[2];
+  assert.equal(body.customFields.f_terms, 'Total investment of $6,000, paid as a payment plan: $1,000 paid on December 15, 2026, then 2 payments of $2,000 every month, then 1 payment of $1,000 a month later.');
+  assert.equal(body.customFields.f_ptype, undefined); // 4 payments: no matching GHL option, left as is
+  assert.equal(body.monetaryValue, 6000);
+
+  const b = setup();
+  await b.receive();
+  await submitForm(b.deps, 'pay_1', goodBody({ optionKey: 'financing:Klarna', total: '7000' }));
+  const fb = b.ghl.calls.find((c) => c[2]?.pipelineStageId)[2];
+  assert.equal(fb.customFields.f_terms, 'Total investment of $7,000, paid in full through Klarna financing.');
+  assert.equal(fb.customFields.f_ptype, 'Klarna');
+});
+
+test('a form with no payment on file records one and submits', async () => {
+  const { deps, ghl, store } = setup();
+  await assert.rejects(submitForm(deps, 'new', goodBody({ paidDate: '' })), /date the payment was collected/);
+  assert.equal(store.rows.size, 0);
+  const res = await submitForm(deps, 'new', goodBody({ optionKey: 'full', total: '7000', paidDate: '2026-12-14' }));
+  assert.match(res.paymentId, /^manual_/);
+  const row = await store.get(res.paymentId);
+  assert.equal(row.status, 'submitted');
+  assert.equal(row.amount_cents, 700000);
+  assert.equal(ghl.calls.find((c) => c[2]?.pipelineStageId)[2].customFields.f_terms, 'Total investment of $7,000, paid in full on December 14, 2026.');
+  // The deal now has a submitted form; a second one is refused.
+  await assert.rejects(submitForm(deps, 'new', goodBody({ optionKey: 'full', total: '7000', paidDate: '2026-12-14' })), /already submitted for this deal/);
+
+  // A client whose Whop payment is still waiting is sent back to it.
+  const two = setup();
+  await two.receive();
+  await assert.rejects(submitForm(two.deps, 'new', goodBody({ optionKey: 'full', total: '7000', paidDate: '2026-12-14' })), /payment waiting in the list/);
+});
+
+test('payment list shows open first payments newest first, and recent submissions', async () => {
+  const { deps, receive } = setup();
+  await receive(paymentEvent({ id: 'pay_old', paid_at: '2026-12-10T14:00:00Z', customer_email: 'x@y.com' }));
+  await receive(paymentEvent({ id: 'pay_new', paid_at: '2026-12-15T14:00:00Z' }));
+  await receive(paymentEvent({ id: 'pay_renew', billing_reason: 'subscription_cycle' }));
+  await submitForm(deps, 'pay_new', goodBody());
+  const h = await homeState(deps);
+  assert.deepEqual(h.open.map((x) => x.id), ['pay_old']);
+  assert.deepEqual(h.done.map((x) => x.id), ['pay_new']);
 });
