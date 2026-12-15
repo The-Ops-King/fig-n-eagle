@@ -1,0 +1,53 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { verifyWhopSignature, normalizePayment, isFirstPayment, programFor } from '../lib/whop.js';
+
+const secret = 'ws_test_secret';
+const signed = (id, ts, body) => 'v1,' + createHmac('sha256', Buffer.from(secret, 'utf8')).update(`${id}.${ts}.${body}`).digest('base64');
+
+test('valid Standard Webhooks signature passes, tampering fails', () => {
+  const now = 1_797_000_000_000;
+  const ts = String(now / 1000);
+  const body = '{"type":"payment.succeeded"}';
+  const sig = signed('msg_1', ts, body);
+  assert.equal(verifyWhopSignature({ rawBody: body, id: 'msg_1', timestamp: ts, signature: sig, secret, now }), true);
+  assert.equal(verifyWhopSignature({ rawBody: body + ' ', id: 'msg_1', timestamp: ts, signature: sig, secret, now }), false);
+  assert.equal(verifyWhopSignature({ rawBody: body, id: 'msg_2', timestamp: ts, signature: sig, secret, now }), false);
+  // Several signatures (key rotation): any one matching is enough.
+  assert.equal(verifyWhopSignature({ rawBody: body, id: 'msg_1', timestamp: ts, signature: `v1,AAAA ${sig}`, secret, now }), true);
+});
+
+test('old timestamps are rejected (replay)', () => {
+  const now = 1_797_000_000_000;
+  const ts = String(now / 1000 - 600);
+  const body = '{}';
+  assert.equal(verifyWhopSignature({ rawBody: body, id: 'm', timestamp: ts, signature: signed('m', ts, body), secret, now }), false);
+});
+
+test('normalizes the 2026 payment shape', () => {
+  const p = normalizePayment({ id: 'msg_x', type: 'payment.succeeded', data: {
+    id: 'pay_1', billing_reason: 'one_time', product_id: 'prod_live',
+    total: { amount: '3500.00', currency: 'usd' }, customer_email: ' Jane@Example.com ',
+    user: { id: 'user_1', name: 'Jane Doe' }, membership_id: 'mem_1', paid_at: '2026-12-15T14:00:00Z',
+    line_items: [{ product_id: 'prod_live', product_title: 'Mentor Family LIVE' }], metadata: { spouse_name: 'John' },
+  } });
+  assert.deepEqual(
+    { id: p.id, reason: p.billingReason, products: p.productIds, cents: p.amountCents, email: p.email, name: p.name, title: p.productTitle, paidAt: p.paidAt },
+    { id: 'pay_1', reason: 'one_time', products: ['prod_live'], cents: 350000, email: 'jane@example.com', name: 'Jane Doe', title: 'Mentor Family LIVE', paidAt: '2026-12-15T14:00:00.000Z' });
+  assert.equal(p.metadata.spouse_name, 'John');
+});
+
+test('normalizes older numeric amounts and unix timestamps', () => {
+  const p = normalizePayment({ data: { id: 'pay_2', final_amount: 997, created_at: 1797300000 } });
+  assert.equal(p.amountCents, 99700);
+  assert.equal(p.paidAt, new Date(1797300000 * 1000).toISOString());
+});
+
+test('first-payment and program filters', () => {
+  const cfg = { programs: [{ key: 'live', whopProductIds: ['prod_live'] }, { key: 'cap', whopProductIds: ['prod_cap'] }] };
+  assert.equal(isFirstPayment({ billingReason: 'subscription_cycle' }, ['subscription_create', 'one_time']), false);
+  assert.equal(isFirstPayment({ billingReason: 'one_time' }, ['subscription_create', 'one_time']), true);
+  assert.equal(programFor(cfg, { productIds: ['prod_cap'] }).key, 'cap');
+  assert.equal(programFor(cfg, { productIds: ['prod_other'] }), null);
+});

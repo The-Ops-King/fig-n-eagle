@@ -1,0 +1,112 @@
+{
+  "client": "fig-n-eagle",
+  "displayName": "Fig & Eagle",
+  "timezone": "America/New_York",
+  "businessHours": {
+    "days": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "start": 9,
+    "end": 18
+  },
+  "nudge": {
+    "afterWorkingHours": 3
+  },
+  "ghl": {
+    "locationId": "TFjAchoN7yuxbz4BUdqd",
+    "tokenEnv": "GHL_PIT_FIG_N_EAGLE",
+    "appBaseUrl": "https://app.gohighlevel.com",
+    "salesPipelineId": "rR928QgqANV8RmZHjjOS",
+    "stages": {
+      "wonPendingContract": "5b4243f6-6248-41b7-bebb-fe0f68a634a0",
+      "won": "1e03ac2d-9007-4d65-a261-f559e5972db7"
+    },
+    "notClosers": [
+      "KxzcC49CrSnzVhUukQYD",
+      "ACHfIU5r6vEcT3JLLFG5"
+    ],
+    "closerCalendarIds": [],
+    "fields": {
+      "paymentType": "IBKZjmcxNpKGpmQzdAzi",
+      "cashCollected": "Nf78NPDAYmvLlnAaynll",
+      "program": null,
+      "paymentTerms": null,
+      "paymentPlan": null,
+      "totalInvestment": null,
+      "formLink": null
+    },
+    "contactFields": {
+      "partnerFirstName": "UcgLvYVQvRGJ2FaFfMI1",
+      "partnerLastName": "WFyQbCPSH5kbm4S2YCMz",
+      "partnerEmail": "PCELte8RnCsg6SXIhXRM",
+      "partnerPhone": "i4xwW8MaJZWmYKOS5UBh"
+    }
+  },
+  "whop": {
+    "webhookSecretEnv": "WHOP_WEBHOOK_SECRET",
+    "firstPaymentReasons": [
+      "subscription_create",
+      "one_time"
+    ]
+  },
+  "programs": [
+    {
+      "key": "live",
+      "name": "Mentor Family LIVE",
+      "whopProductIds": [],
+      "presets": []
+    },
+    {
+      "key": "capability",
+      "name": "Capability Series",
+      "whopProductIds": [],
+      "presets": []
+    }
+  ],
+  "paymentTypes": [
+    "PIF",
+    "Klarna",
+    "Split-It",
+    "Clarity",
+    "2- Pay",
+    "3-Pay",
+    "4-Pay $997",
+    "$997 Deposit"
+  ],
+  "intervals": [
+    "week",
+    "2 weeks",
+    "month",
+    "2 months"
+  ],
+  "slack": {
+    "exceptionsChannelId": null,
+    "manager": {
+      "name": "David Hess",
+      "slackUserId": "U0A5AGHU0RY"
+    },
+    "slackUserIds": {
+      "7fKkZ3NDlColMJRkflND": "U0AHHCVRH9R"
+    }
+  },
+  "payment": {
+    "financing": [
+      "Klarna",
+      "Split-It",
+      "Clarity"
+    ],
+    "deposit": {
+      "amount": 997,
+      "paymentType": "$997 Deposit"
+    },
+    "paymentTypeByCount": {
+      "1": "PIF",
+      "2": "2- Pay",
+      "3": "3-Pay"
+    }
+  }
+}
