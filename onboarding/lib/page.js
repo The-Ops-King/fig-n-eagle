@@ -136,9 +136,9 @@ const CLIENT_JS = String.raw`
   const v = {
     contact: S.contact, deals: S.deals, dealId: S.dealId, closerId: S.closerId,
     programKey: pre.programKey || S.programKey || '', paymentType: pre.paymentType || '',
-    total: '', preset: '', rows: [{ count: 1, amount: dollars(P.amountCents), interval: '' }],
-    spouseName: pre.spouseName || S.spouseFromCheckout.name || '', spouseEmail: pre.spouseEmail || S.spouseFromCheckout.email || '',
-    spousePhone: pre.spousePhone || S.spouseFromCheckout.phone || '', noSpouse: false,
+    total: pre.total ? String(pre.total) : '', preset: '', rows: [{ count: 1, amount: dollars(P.amountCents), interval: '' }],
+    partnerFirstName: S.partner.firstName || '', partnerLastName: S.partner.lastName || '',
+    partnerEmail: S.partner.email || '', partnerPhone: S.partner.phone || '', noPartner: false,
     results: null, searching: false, errors: [], sending: false, done: null,
   };
   const program = () => S.options.programs.find((p) => p.key === v.programKey);
@@ -152,19 +152,21 @@ const CLIENT_JS = String.raw`
   async function pickContact(c) {
     v.contact = c; v.results = null; v.deals = []; v.dealId = null; render();
     try {
-      const { deals } = await api('/api/form/deals?contactId=' + encodeURIComponent(c.id));
+      const { deals, partner, closerId } = await api('/api/form/deals?contactId=' + encodeURIComponent(c.id));
       v.deals = deals;
+      if (closerId) v.closerId = closerId;
+      // A different client means a different family: show their saved partner, not the previous one.
+      v.partnerFirstName = partner.firstName || ''; v.partnerLastName = partner.lastName || '';
+      v.partnerEmail = partner.email || ''; v.partnerPhone = partner.phone || '';
       if (deals.length === 1) chooseDeal(deals[0]); else render();
     } catch (e) { v.errors = [e.message]; render(); }
   }
   function chooseDeal(d) {
     v.dealId = d.id;
-    if (d.closerId) v.closerId = d.closerId;
     const p = d.prefill || {};
     if (p.paymentType) v.paymentType = p.paymentType;
-    if (p.spouseName && !v.spouseName) v.spouseName = p.spouseName;
-    if (p.spouseEmail && !v.spouseEmail) v.spouseEmail = p.spouseEmail;
-    if (p.spousePhone && !v.spousePhone) v.spousePhone = p.spousePhone;
+    if (p.programKey) v.programKey = p.programKey;
+    if (p.total && !v.total) v.total = String(p.total);
     render();
   }
   async function search(q) {
@@ -178,8 +180,8 @@ const CLIENT_JS = String.raw`
     try {
       const res = await api('/api/form/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
         contactId: v.contact && v.contact.id, dealId: v.dealId, closerId: v.closerId, programKey: v.programKey,
-        paymentType: v.paymentType, total: v.total, rows: v.rows, noSpouse: v.noSpouse,
-        spouseName: v.spouseName, spouseEmail: v.spouseEmail, spousePhone: v.spousePhone,
+        paymentType: v.paymentType, total: v.total, rows: v.rows, noPartner: v.noPartner,
+        partnerFirstName: v.partnerFirstName, partnerLastName: v.partnerLastName, partnerEmail: v.partnerEmail, partnerPhone: v.partnerPhone,
       }) });
       v.done = res;
     } catch (e) { v.errors = e.errors || [e.message]; }
@@ -233,13 +235,11 @@ const CLIENT_JS = String.raw`
   }
 
   function closerCard() {
-    const d = deal();
-    const locked = d && d.closerLocked;
     return h('div', { class: 'card' },
       h('h2', null, 'Closer'),
       field('Who closed this sale?', select(v.closerId || '', [['', 'Pick the closer']].concat(S.options.closers.map((u) => [u.id, u.name])),
-        (x) => { v.closerId = x; }, { disabled: locked }),
-        locked ? 'The closer is already recorded on this deal and is never overwritten.' : 'Recorded on the deal once and never overwritten, so sales credit stays with the closer.'));
+        (x) => { v.closerId = x; }),
+        'Filled in from the client\'s last closer call. Change it if someone else closed.'));
   }
 
   let previewEl, checksEl, rowsEl;
@@ -305,16 +305,17 @@ const CLIENT_JS = String.raw`
     if (submitBtn) submitBtn.disabled = v.sending || !pl.ok;
   }
 
-  function spouseCard() {
-    const box = h('input', { type: 'checkbox', onchange: (e) => { v.noSpouse = e.target.checked; render(); } });
-    box.checked = v.noSpouse;
+  function partnerCard() {
+    const box = h('input', { type: 'checkbox', onchange: (e) => { v.noPartner = e.target.checked; render(); } });
+    box.checked = v.noPartner;
     return h('div', { class: 'card' },
       h('h2', null, 'Second parent'),
-      h('p', { class: 'hint', style: 'margin:-8px 0 16px' }, 'Both parents get their own access. The paying parent is the one who signs.'),
-      v.noSpouse ? null : h('div', { class: 'grid' },
-        field('Name', text('spouseName')),
-        field('Email', text('spouseEmail', { type: 'email' })),
-        field('Phone (optional)', text('spousePhone', { type: 'tel' }))),
+      h('p', { class: 'hint', style: 'margin:-8px 0 16px' }, "Both parents get their own access. The paying parent is the one who signs. Saved to the contact's Partner fields."),
+      v.noPartner ? null : h('div', { class: 'grid' },
+        field('First name', text('partnerFirstName')),
+        field('Last name', text('partnerLastName')),
+        field('Email', text('partnerEmail', { type: 'email' })),
+        field('Phone (optional)', text('partnerPhone', { type: 'tel' }))),
       h('label', { class: 'check' }, box, 'No second parent'));
   }
 
@@ -329,7 +330,7 @@ const CLIENT_JS = String.raw`
     }
     submitBtn = h('button', { type: 'button', class: 'primary', onclick: submit }, v.sending ? 'Submitting' : 'Submit and send agreement');
     app.replaceChildren(
-      paymentCard(), clientCard(), closerCard(), planCard(), spouseCard(),
+      paymentCard(), clientCard(), closerCard(), planCard(), partnerCard(),
       v.errors.length ? h('div', { class: 'msg bad', style: 'margin-bottom:16px' }, h('ul', null, v.errors.map((e) => h('li', null, e)))) : '',
       h('div', { class: 'actions' }, submitBtn));
     refresh();

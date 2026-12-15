@@ -20,7 +20,7 @@ function setup({ ghl = fakeGhl(), slack = fakeSlack(), cfg = testConfig(), now =
 
 const goodBody = (over = {}) => ({
   contactId: 'c1', dealId: 'd1', closerId: 'vince', programKey: 'live', paymentType: '2- Pay', total: '7000',
-  rows: [{ count: 2, amount: '3500', interval: 'month' }], spouseName: 'John Doe', spouseEmail: 'John@Example.com', ...over,
+  rows: [{ count: 2, amount: '3500', interval: 'month' }], partnerFirstName: 'John', partnerLastName: 'Doe', partnerEmail: 'John@Example.com', ...over,
 });
 
 test('first payment of a program DMs the deal owner a signed form link', async () => {
@@ -47,20 +47,33 @@ test('renewals and other products are ignored without messages', async () => {
   assert.equal(a.slack.sent.length + b.slack.sent.length, 0);
 });
 
-test('closer comes from the Closer field over the owner; support owners are not closers', async () => {
-  const ghl = fakeGhl();
+test('closer = owner of the last closer appointment before the payment; deal owner only as fallback', async () => {
+  const appt = (assignedUserId, startTime, appointmentStatus = 'showed', calendarId = 'cal_a') => ({ contactId: 'c1', assignedUserId, startTime, appointmentStatus, calendarId });
+  // Handoff already moved the deal to Christos; Vince took the last real call.
+  const ghl = fakeGhl({ appointments: [
+    appt('kasia', '2026-12-01T15:00:00Z'),
+    appt('vince', '2026-12-10T15:00:00Z'),
+    appt('kasia', '2026-12-12T15:00:00Z', 'cancelled'),
+    appt('christos', '2026-12-14T15:00:00Z'),
+    appt('kasia', '2026-12-30T15:00:00Z'),
+  ] });
   ghl.s.deals[0].assignedTo = 'christos';
-  ghl.s.deals[0].customFields = [{ id: 'f_closer', fieldValueString: 'Vince@FE.com' }];
   const { receive, slack } = setup({ ghl });
   await receive();
   assert.equal(slack.sent[0].to, 'U_VINCE');
 
-  const ghl2 = fakeGhl();
+  // Only closer calendars count when they are configured.
+  const ghl2 = fakeGhl({ appointments: [appt('vince', '2026-12-10T15:00:00Z', 'showed', 'cal_other')] });
   ghl2.s.deals[0].assignedTo = 'christos';
-  const two = setup({ ghl: ghl2 });
+  const two = setup({ ghl: ghl2, cfg: testConfig({ ghl: { ...testConfig().ghl, closerCalendarIds: ['cal_a'] } }) });
   await two.receive();
   assert.equal(two.slack.sent[0].to, 'C_EXC');
-  assert.match(two.slack.sent[0].text, /No closer on the deal/);
+  assert.match(two.slack.sent[0].text, /No closer found/);
+
+  // No appointments: the deal owner, if they are a closer.
+  const three = setup();
+  await three.receive();
+  assert.equal(three.slack.sent[0].to, 'U_VINCE');
 });
 
 test('no contact match goes to the exceptions channel with a working link', async () => {
@@ -102,7 +115,7 @@ test('failures are stored as errors and the cron retries them', async () => {
   assert.equal(slack.sent.length, 1);
 });
 
-test('submit writes the deal, keeps an existing closer, and moves it to Won Pending Contract', async () => {
+test('submit writes the deal and moves it to Won Pending Contract without touching the owner', async () => {
   const { receive, deps, ghl, store } = setup();
   await receive();
   const res = await submitForm(deps, 'pay_1', goodBody());
@@ -112,25 +125,19 @@ test('submit writes the deal, keeps an existing closer, and moves it to Won Pend
   assert.equal(body.pipelineStageId, 'wpc');
   assert.equal(body.monetaryValue, 7000);
   assert.equal(body.customFields.f_terms, 'Total investment of $7,000, paid as 2 payments of $3,500 (every month). First payment of $3,500 received on December 15, 2026.');
-  assert.equal(body.customFields.f_closer, 'vince@fe.com');
-  assert.equal(body.customFields.f_se, 'john@example.com');
+  assert.equal(body.assignedTo, undefined);
+  const contactUpd = ghl.calls.find((c) => c[0] === 'updateContact');
+  assert.deepEqual(contactUpd[2].customFields, { p_first: 'John', p_last: 'Doe', p_email: 'john@example.com' });
   assert.equal(body.customFields.f_cash, 3500);
   assert.equal((await store.get('pay_1')).status, 'submitted');
   await assert.rejects(submitForm(deps, 'pay_1', goodBody()), (e) => e instanceof FormError && e.status === 409);
 
-  // Write-once: a closer already on the deal is never replaced.
-  const two = setup();
-  two.ghl.s.deals[0].customFields = [{ id: 'f_closer', fieldValueString: 'kasia@fe.com' }];
-  await two.receive();
-  await submitForm(two.deps, 'pay_1', goodBody({ closerId: 'vince' }));
-  const upd = two.ghl.calls.find((c) => c[0] === 'updateOpportunity' && c[2].pipelineStageId)[2];
-  assert.equal(upd.customFields.f_closer, undefined);
 });
 
 test('submit rejects bad input with every reason at once', async () => {
   const { receive, deps, ghl } = setup();
   await receive();
-  await assert.rejects(submitForm(deps, 'pay_1', goodBody({ total: '7500', spouseEmail: 'nope', paymentType: 'Bitcoin' })), (e) => {
+  await assert.rejects(submitForm(deps, 'pay_1', goodBody({ total: '7500', partnerEmail: 'nope', paymentType: 'Bitcoin' })), (e) => {
     assert.ok(e.errors.some((x) => /payment type/.test(x)));
     assert.ok(e.errors.some((x) => /second parent's email/.test(x)));
     assert.ok(e.errors.some((x) => /add up to \$7,000/.test(x)));
@@ -145,9 +152,8 @@ test('submit rejects bad input with every reason at once', async () => {
 test('no second parent is allowed when ticked', async () => {
   const { receive, deps, ghl } = setup();
   await receive();
-  await submitForm(deps, 'pay_1', goodBody({ noSpouse: true, spouseName: '', spouseEmail: '' }));
-  const upd = ghl.calls.find((c) => c[0] === 'updateOpportunity' && c[2].pipelineStageId)[2];
-  assert.equal(upd.customFields.f_sn, undefined);
+  await submitForm(deps, 'pay_1', goodBody({ noPartner: true, partnerFirstName: '', partnerEmail: '' }));
+  assert.equal(ghl.calls.find((c) => c[0] === 'updateContact'), undefined);
 });
 
 test('form state prefills client, deal, closer and program', async () => {
@@ -159,6 +165,10 @@ test('form state prefills client, deal, closer and program', async () => {
   assert.equal(s.closerId, 'vince');
   assert.equal(s.programKey, 'live');
   assert.deepEqual(s.options.closers.map((c) => c.id), ['kasia', 'vince']);
+  assert.equal(s.partner.firstName, null);
+  deps.ghl.s.contacts[0].customFields = [{ id: 'p_first', fieldValueString: 'John' }, { id: 'p_email', fieldValueString: 'john@x.com' }];
+  const s2 = await formState(deps, 'pay_1');
+  assert.deepEqual([s2.partner.firstName, s2.partner.email], ['John', 'john@x.com']);
 });
 
 test('client search by GHL link, email or name', async () => {

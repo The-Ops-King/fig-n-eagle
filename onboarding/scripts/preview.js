@@ -2,7 +2,7 @@
 //   node scripts/preview.js   then open the URL it prints.
 import { createServer } from 'node:http';
 import { normalizePayment } from '../lib/whop.js';
-import { processPayment, formState, searchClients, dealsForClient, submitForm, FormError } from '../lib/service.js';
+import { processPayment, formState, searchClients, clientDetails, submitForm, FormError } from '../lib/service.js';
 import { renderForm } from '../lib/page.js';
 import { makeToken } from '../lib/token.js';
 import { testConfig, fakeGhl, fakeSlack, memoryStore, paymentEvent } from '../test/fakes.js';
@@ -31,7 +31,7 @@ createServer(async (req, res) => {
   try {
     if (url.pathname === '/api/form') return send(res, 200, renderForm(await formState(deps, 'pay_1'), { token, timeZone: cfg.timezone }), 'text/html');
     if (url.pathname === '/api/form/search') return send(res, 200, { results: await searchClients(deps, url.searchParams.get('q')) });
-    if (url.pathname === '/api/form/deals') return send(res, 200, { deals: await dealsForClient(deps, url.searchParams.get('contactId')) });
+    if (url.pathname === '/api/form/deals') return send(res, 200, await clientDetails(deps, url.searchParams.get('contactId')));
     if (url.pathname === '/api/form/submit') {
       let raw = ''; for await (const c of req) raw += c;
       try { return send(res, 200, await submitForm(deps, 'pay_1', JSON.parse(raw))); } catch (e) {

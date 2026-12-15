@@ -18,20 +18,34 @@ export const formUrl = (deps, paymentId) =>
 
 // ---------------------------------------------------------------- people
 
-// The closer on a deal: the write-once Closer field, else the deal owner unless the owner is an
-// onboarding/support user (the handoff moves ownership to them). null when neither applies.
-export async function pickCloser(deps, deal) {
+// Appointment states that never happened.
+const DEAD_APPOINTMENT = new Set(['cancelled', 'invalid']);
+// A call booked this soon after the payment still counts (GHL times can lack an offset).
+const APPOINTMENT_GRACE_MS = 12 * 3600e3;
+
+// Who closed the sale, the same way Catalyst credits it: the owner of the client's last closer
+// appointment before the payment (not cancelled, not an onboarding/support user, on a closer
+// calendar when ghl.closerCalendarIds is set). The deal owner is only a fallback, because the
+// onboarding handoff reassigns it. null when neither gives a closer.
+export async function pickCloser(deps, { contactId, deal = null, before = null } = {}) {
   const { cfg, ghl } = deps;
   const users = await ghl.users();
-  const value = fieldValue(deal, cfg.ghl.fields.closer);
-  if (value) {
-    const v = String(value).trim().toLowerCase();
-    const u = users.find((x) => x.id === value || (x.email || '').toLowerCase() === v);
-    if (u) return u.id;
+  const isCloser = (id) => Boolean(id) && !cfg.ghl.notClosers.includes(id) && users.some((u) => u.id === id);
+  const calendars = cfg.ghl.closerCalendarIds?.length ? new Set(cfg.ghl.closerCalendarIds) : null;
+  const cutoff = (before ? Date.parse(before) : now(deps)) + APPOINTMENT_GRACE_MS;
+  const id = contactId || deal?.contactId;
+  if (id) {
+    const appts = await ghl.contactAppointments(id).catch((e) => { console.error('appointments failed', e); return []; });
+    const last = appts
+      .filter((a) => !DEAD_APPOINTMENT.has(String(a.appointmentStatus || '').toLowerCase()))
+      .filter((a) => !calendars || calendars.has(a.calendarId))
+      .filter((a) => isCloser(a.assignedUserId))
+      .map((a) => ({ a, t: Date.parse(a.startTime) }))
+      .filter(({ t }) => Number.isFinite(t) && t <= cutoff)
+      .sort((x, y) => y.t - x.t)[0];
+    if (last) return last.a.assignedUserId;
   }
-  const owner = deal?.assignedTo;
-  if (owner && !cfg.ghl.notClosers.includes(owner) && users.some((u) => u.id === owner)) return owner;
-  return null;
+  return isCloser(deal?.assignedTo) ? deal.assignedTo : null;
 }
 
 // Slack user id for a GHL user: config override first, then the same email in Slack.
@@ -87,8 +101,8 @@ export async function processPayment(deps, paymentId) {
       }
     }
 
-    const closerId = deal ? await pickCloser(deps, deal) : null;
-    if (deal && !closerId) reason = 'No closer on the deal (Closer field empty and the owner is not a closer)';
+    const closerId = contact ? await pickCloser(deps, { contactId: contact.id, deal, before: payment.paidAt }) : null;
+    if (contact && !closerId) reason = 'No closer found (no closer appointment, and the deal owner is not a closer)';
     const slackId = closerId ? await slackIdFor(deps, closerId) : null;
     if (closerId && !slackId) reason = 'The closer has no Slack account with their GHL email';
 
@@ -131,15 +145,24 @@ const contactView = (c, ghl) => c && ({
   id: c.id, name: contactName(c), email: c.email || null, phone: c.phone || null, url: ghl.contactUrl(c.id),
 });
 
+// The second parent as already saved on the contact (Partner First/Last Name, Email, Phone).
+function partnerOf(cfg, contact) {
+  const cf = cfg.ghl.contactFields || {};
+  return {
+    firstName: fieldValue(contact, cf.partnerFirstName), lastName: fieldValue(contact, cf.partnerLastName),
+    email: fieldValue(contact, cf.partnerEmail), phone: fieldValue(contact, cf.partnerPhone),
+  };
+}
+
 function dealView(deps, d, users) {
   const f = deps.cfg.ghl.fields;
   return {
     id: d.id, name: d.name, status: d.status, value: d.monetaryValue ?? null,
     owner: userName(users, d.assignedTo),
-    closerLocked: Boolean(fieldValue(d, f.closer)),
     prefill: {
-      program: fieldValue(d, f.program), paymentType: fieldValue(d, f.paymentType),
-      spouseName: fieldValue(d, f.spouseName), spouseEmail: fieldValue(d, f.spouseEmail), spousePhone: fieldValue(d, f.spousePhone),
+      programKey: deps.cfg.programs.find((p) => p.name === fieldValue(d, f.program))?.key || null,
+      paymentType: fieldValue(d, f.paymentType),
+      total: Number(d.monetaryValue) > 0 ? Number(d.monetaryValue) : null,
     },
   };
 }
@@ -154,7 +177,7 @@ export async function formState(deps, paymentId) {
   const contact = row.contact_id ? await ghl.contact(row.contact_id) : null;
   const deals = contact ? await ghl.salesDeals(contact.id) : [];
   const deal = deals.find((d) => d.id === row.deal_id) || (deals.length === 1 ? deals[0] : null);
-  const closerId = row.closer_user_id || (deal ? await pickCloser(deps, deal) : null);
+  const closerId = row.closer_user_id || (contact ? await pickCloser(deps, { contactId: contact.id, deal, before: payment.paidAt }) : null);
   const meta = payment.metadata || {};
   return {
     status: row.status,
@@ -168,11 +191,16 @@ export async function formState(deps, paymentId) {
     deals: deals.map((d) => dealView(deps, d, users)),
     dealId: deal?.id || null,
     closerId,
-    spouseFromCheckout: {
-      name: meta.spouse_name || meta.second_parent_name || null,
-      email: meta.spouse_email || meta.second_parent_email || null,
-      phone: meta.spouse_phone || meta.second_parent_phone || null,
-    },
+    // Contact's saved partner first, then anything checkout put in the payment metadata.
+    partner: (() => {
+      const saved = contact ? partnerOf(cfg, contact) : {};
+      return {
+        firstName: saved.firstName || meta.partner_first_name || meta.spouse_first_name || null,
+        lastName: saved.lastName || meta.partner_last_name || meta.spouse_last_name || null,
+        email: saved.email || meta.partner_email || meta.spouse_email || null,
+        phone: saved.phone || meta.partner_phone || meta.spouse_phone || null,
+      };
+    })(),
     options: {
       programs: cfg.programs.map((p) => ({ key: p.key, name: p.name, presets: p.presets })),
       paymentTypes: cfg.paymentTypes,
@@ -203,10 +231,14 @@ export async function searchClients(deps, query) {
   return [...found.values()].slice(0, 10).map((c) => contactView(c, ghl));
 }
 
-export async function dealsForClient(deps, contactId) {
-  const users = await deps.ghl.users();
-  const deals = await deps.ghl.salesDeals(contactId);
-  return Promise.all(deals.map(async (d) => ({ ...dealView(deps, d, users), closerId: await pickCloser(deps, d) })));
+// A client picked on the form: their live deals and the partner already saved on them.
+export async function clientDetails(deps, contactId) {
+  const [users, deals, contact] = await Promise.all([deps.ghl.users(), deps.ghl.salesDeals(contactId), deps.ghl.contact(contactId)]);
+  return {
+    deals: deals.map((d) => dealView(deps, d, users)),
+    closerId: await pickCloser(deps, { contactId, deal: deals[0] || null }),
+    partner: contact ? partnerOf(deps.cfg, contact) : {},
+  };
 }
 
 export class FormError extends Error {
@@ -238,10 +270,11 @@ export async function submitForm(deps, paymentId, body) {
   if (!body.contactId) errors.push('Pick the client.');
   if (!body.dealId) errors.push('Pick the deal.');
 
-  const spouse = { name: String(body.spouseName || '').trim(), email: String(body.spouseEmail || '').trim().toLowerCase(), phone: String(body.spousePhone || '').trim() };
-  if (!body.noSpouse) {
-    if (!spouse.name) errors.push("Enter the second parent's name, or tick \"No second parent\".");
-    if (!EMAIL.test(spouse.email)) errors.push("Enter the second parent's email, or tick \"No second parent\".");
+  const trim = (x) => String(x || '').trim();
+  const partner = { firstName: trim(body.partnerFirstName), lastName: trim(body.partnerLastName), email: trim(body.partnerEmail).toLowerCase(), phone: trim(body.partnerPhone) };
+  if (!body.noPartner) {
+    if (!partner.firstName) errors.push("Enter the second parent's first name, or tick \"No second parent\".");
+    if (!EMAIL.test(partner.email)) errors.push("Enter the second parent's email, or tick \"No second parent\".");
   }
 
   const plan = checkPlan({ rows: body.rows, totalCents: toCents(body.total), paidCents: payment.amountCents, intervals: cfg.intervals || [] });
@@ -252,9 +285,8 @@ export async function submitForm(deps, paymentId, body) {
     deal = await ghl.opportunity(body.dealId).catch(() => null);
     if (!deal || deal.contactId !== body.contactId || deal.pipelineId !== cfg.ghl.salesPipelineId) errors.push("That deal isn't this client's deal in the Catalyst Pipeline.");
   }
-  const existingCloser = deal ? fieldValue(deal, f.closer) : null;
   const closer = users.find((u) => u.id === body.closerId);
-  if (!existingCloser && !closer) errors.push('Pick the closer.');
+  if (!closer) errors.push('Pick the closer.');
   if (errors.length) throw new FormError(errors);
 
   if (deal.id !== row.deal_id) {
@@ -271,9 +303,6 @@ export async function submitForm(deps, paymentId, body) {
   put('paymentTerms', terms);
   put('paymentPlan', JSON.stringify(plan.rows));
   put('totalInvestment', dollars(plan.totalCents));
-  if (!body.noSpouse) { put('spouseName', spouse.name); put('spouseEmail', spouse.email); put('spousePhone', spouse.phone); }
-  // Write-once: never overwrite a closer already recorded on the deal.
-  if (!existingCloser) put('closer', cfg.ghl.closerFieldFormat === 'userId' ? closer.id : (closer.email || '').toLowerCase());
   if (f.cashCollected && fieldValue(deal, f.cashCollected) == null && payment.amountCents) put('cashCollected', dollars(payment.amountCents));
 
   await ghl.updateOpportunity(deal.id, {
@@ -283,24 +312,34 @@ export async function submitForm(deps, paymentId, body) {
     customFields,
   });
 
-  const closerName = existingCloser || userName(users, closer.id);
+  // The second parent lives on the contact (Partner fields), where the onboarding invites read it.
+  if (!body.noPartner) {
+    const cf = cfg.ghl.contactFields || {};
+    const contactFields = {};
+    const putC = (key, value) => { if (cf[key] && value) contactFields[cf[key]] = value; };
+    putC('partnerFirstName', partner.firstName); putC('partnerLastName', partner.lastName);
+    putC('partnerEmail', partner.email); putC('partnerPhone', partner.phone);
+    await ghl.updateContact(body.contactId, { customFields: contactFields });
+  }
+
+  const closerName = userName(users, closer.id);
   const note = [
     `Closer form submitted (onboarding app).`,
     `Program: ${program.name}. Payment type: ${body.paymentType}. Plan: ${planLabel(plan.rows)}.`,
     terms,
-    body.noSpouse ? 'No second parent.' : `Second parent: ${spouse.name}, ${spouse.email}${spouse.phone ? `, ${spouse.phone}` : ''}.`,
+    body.noPartner ? 'No second parent.' : `Second parent: ${[partner.firstName, partner.lastName].filter(Boolean).join(' ')}, ${partner.email}${partner.phone ? `, ${partner.phone}` : ''}.`,
     `Closer: ${closerName}. Whop payment ${payment.id}.`,
   ].join('\n');
   await ghl.addNote(body.contactId, note).catch((e) => console.error('note failed', e));
 
   const submission = {
     contactId: body.contactId, dealId: deal.id, programKey: program.key, paymentType: body.paymentType,
-    rows: plan.rows, totalCents: plan.totalCents, terms, spouse: body.noSpouse ? null : spouse,
+    rows: plan.rows, totalCents: plan.totalCents, terms, partner: body.noPartner ? null : partner,
     closer: closerName, by: body.submittedBy || null, warnings: plan.warnings,
   };
   await store.update(paymentId, {
     status: 'submitted', submitted_at: new Date(now(deps)).toISOString(), submission,
-    contact_id: body.contactId, deal_id: deal.id, program_key: program.key, closer_user_id: existingCloser ? row.closer_user_id : closer.id,
+    contact_id: body.contactId, deal_id: deal.id, program_key: program.key, closer_user_id: closer.id,
   });
   return { ok: true, terms, warnings: plan.warnings };
 }

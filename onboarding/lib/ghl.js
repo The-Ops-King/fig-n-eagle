@@ -101,6 +101,18 @@ export function ghlClient(cfg, { fetchImpl = fetch, token = process.env[cfg.ghl.
       return call(`/opportunities/${id}`, { method: 'PUT', body: { ...rest, ...(list.length ? { customFields: list } : {}) } });
     },
 
+    async updateContact(id, { customFields = {} }) {
+      const list = Object.entries(customFields).map(([fid, value]) => ({ id: fid, field_value: value }));
+      if (!list.length) return null;
+      return call(`/contacts/${id}`, { method: 'PUT', body: { customFields: list } });
+    },
+
+    // Every appointment on the contact, any calendar (GHL returns { events: [...] }).
+    async contactAppointments(contactId) {
+      const { events = [] } = await call(`/contacts/${contactId}/appointments`);
+      return events;
+    },
+
     async users() {
       if (!usersList) usersList = call(`/users/?${new URLSearchParams({ locationId })}`).then((r) => (r.users || []).filter((u) => !u.deleted));
       return usersList;

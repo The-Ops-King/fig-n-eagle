@@ -7,9 +7,10 @@ export function testConfig(over = {}) {
     businessHours: { days: [1, 2, 3, 4, 5], start: 9, end: 18 }, nudge: { afterWorkingHours: 3 },
     ghl: {
       locationId: 'loc', tokenEnv: 'X', appBaseUrl: 'https://app.gohighlevel.com', salesPipelineId: 'sales',
-      stages: { wonPendingContract: 'wpc', won: 'won' }, notClosers: ['christos'], closerFieldFormat: 'email',
-      fields: { paymentType: 'f_ptype', cashCollected: 'f_cash', closer: 'f_closer', program: 'f_prog', paymentTerms: 'f_terms',
-        paymentPlan: 'f_plan', totalInvestment: 'f_total', spouseName: 'f_sn', spouseEmail: 'f_se', spousePhone: 'f_sp', formLink: 'f_link' },
+      stages: { wonPendingContract: 'wpc', won: 'won' }, notClosers: ['christos'],
+      fields: { paymentType: 'f_ptype', cashCollected: 'f_cash', program: 'f_prog', paymentTerms: 'f_terms',
+        paymentPlan: 'f_plan', totalInvestment: 'f_total', formLink: 'f_link' },
+      contactFields: { partnerFirstName: 'p_first', partnerLastName: 'p_last', partnerEmail: 'p_email', partnerPhone: 'p_phone' },
     },
     whop: { webhookSecretEnv: 'W', firstPaymentReasons: ['subscription_create', 'one_time'] },
     programs: [{ key: 'live', name: 'Mentor Family LIVE', whopProductIds: ['prod_live'], presets: [{ label: '2 x $3,500', rows: [{ count: 2, amount: 3500, interval: 'month' }] }] }],
@@ -26,12 +27,14 @@ export function fakeGhl(seed = {}) {
     users: [{ id: 'vince', name: 'Vince', email: 'vince@fe.com' }, { id: 'kasia', name: 'Kasia', email: 'kasia@fe.com' }, { id: 'christos', name: 'Christos', email: 'c@fe.com' }],
     contacts: [{ id: 'c1', firstName: 'Jane', lastName: 'Doe', email: 'jane@example.com' }],
     deals: [{ id: 'd1', name: 'Jane Doe', contactId: 'c1', pipelineId: 'sales', status: 'open', assignedTo: 'vince', customFields: [] }],
+    appointments: [],
     ...seed,
   };
   const calls = [];
   return {
     s, calls,
     async users() { return s.users; },
+    async contactAppointments(id) { return s.appointments.filter((a) => a.contactId === id); },
     async contactByEmail(email) { return s.contacts.find((c) => c.email === email) || null; },
     async contact(id) { return s.contacts.find((c) => c.id === id) || null; },
     async searchContacts(q) { return s.contacts.filter((c) => `${c.firstName} ${c.lastName} ${c.email}`.toLowerCase().includes(q.toLowerCase())); },
@@ -46,6 +49,7 @@ export function fakeGhl(seed = {}) {
       if (body.pipelineStageId) d.pipelineStageId = body.pipelineStageId;
       return {};
     },
+    async updateContact(id, body) { calls.push(['updateContact', id, body]); },
     async addNote(contactId, body) { calls.push(['addNote', contactId, body]); },
     contactUrl: (id) => `https://app/contacts/detail/${id}`,
   };
