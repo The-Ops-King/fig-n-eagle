@@ -35,3 +35,17 @@ test('today roster tags people', () => {
   const { blocks } = renderRoster(cfg, team, day, new Map([[9, [{ ghl_user_id: 'g2' }]]]), { phase: 'confirm', now: hourStart(day, 0, cfg.timezone), hours: [9] });
   assert.match(blocks[1].text.text, /\*9 AM\*: <@UJAKE>/);
 });
+
+test('plan render: fully covered tomorrow is one line, buttons stay', () => {
+  const day = '2026-11-25';
+  const byHour = new Map([[8, [{ ghl_user_id: 'g1' }]], [9, [{ ghl_user_id: 'g2' }]]]);
+  const { blocks } = renderRoster(cfg, team, day, byHour, { phase: 'plan', now: hourStart(day, 0, cfg.timezone), hours: [8, 9] });
+  assert.equal(blocks[1].text.text, '✅ *Tomorrow is fully covered.*');
+  assert.equal(blocks[3].elements.length, 3);
+});
+
+test('confirm render still lists hours when fully covered', () => {
+  const day = '2026-11-25';
+  const { blocks } = renderRoster(cfg, team, day, new Map([[9, [{ ghl_user_id: 'g2' }]]]), { phase: 'confirm', now: hourStart(day, 0, cfg.timezone), hours: [9] });
+  assert.match(blocks[1].text.text, /\*9 AM\*: <@UJAKE>/);
+});
