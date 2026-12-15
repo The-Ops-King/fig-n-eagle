@@ -22,9 +22,9 @@ test('money drops cents only when whole', () => {
   assert.equal(money(99750), '$997.50');
 });
 
-test('one dropdown: presets as "N x $X", then paid in full, financing, deposit, custom', () => {
-  assert.deepEqual(opts.map((o) => o.label), ['1 x $7,000', '2 x $3,500', 'Paid in full (other amount)', 'Klarna financing', '$997 deposit, balance later', 'Custom plan']);
-  assert.deepEqual(opts.map((o) => o.paymentType), ['PIF', '2- Pay', 'PIF', 'Klarna', '$997 Deposit', null]);
+test('one dropdown: PIF, PIF (other amount), financing, plans, deposit, custom', () => {
+  assert.deepEqual(opts.map((o) => o.label), ['PIF $7,000', 'PIF (other amount)', 'Financing - Klarna', '2 x $3,500', '$997 deposit, balance later', 'Custom plan']);
+  assert.deepEqual(opts.map((o) => o.paymentType), ['PIF', 'PIF', 'Klarna', '2- Pay', '$997 Deposit', null]);
 });
 
 test('preset plans need no typing', () => {

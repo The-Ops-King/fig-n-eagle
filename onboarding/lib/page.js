@@ -109,10 +109,10 @@ export function renderHome({ open, done }, { token, timeZone }) {
   <br><small>${esc([x.program, x.email, isDone ? `submitted ${fmt(x.submittedAt, timeZone)}` : (x.closer ? `closer ${x.closer}` : 'no closer matched')].filter(Boolean).join(' · '))}</small></div>
   <div class="amt">${esc(usd(x.amountCents))}<br><small>${esc(x.manual ? 'no payment on file' : `paid ${fmt(x.paidAt, timeZone)}`)}</small></div></a>`;
   const body = `
-<p class="lede" style="margin:-12px 0 24px">Pick the payment you closed. Payments from Whop show up here as they come in.</p>
-<div class="card"><h2>Waiting for a form</h2>
+<p class="lede" style="margin:-12px 0 24px">Select one of these recent payments, or add one yourself.</p>
+<div class="card"><h2>Recent payments</h2>
 ${open.length ? open.map((x) => item(x, false)).join('') : '<p class="hint">No payments waiting.</p>'}
-<div style="margin-top:16px"><a class="ghost" style="display:inline-block;text-decoration:none;border-radius:10px;padding:10px 18px;border:1px solid var(--hairline-strong)" href="${esc(link('new'))}">Payment not listed? Fill in the form without it</a></div></div>
+<div style="margin-top:16px"><a class="ghost" style="display:inline-block;text-decoration:none;border-radius:10px;padding:10px 18px;border:1px solid var(--hairline-strong)" href="${esc(link('new'))}">Add a payment yourself</a></div></div>
 ${done.length ? `<div class="card"><h2>Recently submitted</h2>${done.map((x) => item(x, true)).join('')}</div>` : ''}`;
   return shell('Closer form', body);
 }
@@ -170,7 +170,7 @@ const CLIENT_JS = String.raw`
     programKey: pre.programKey || S.programKey || '', optionKey: '', total: '', rows: [],
     paidDate: todayISO(),
     partnerFirstName: S.partner.firstName || '', partnerLastName: S.partner.lastName || '',
-    partnerEmail: S.partner.email || '', partnerPhone: S.partner.phone || '', noPartner: false,
+    partnerEmail: S.partner.email || '', partnerPhone: S.partner.phone || '',
     results: null, searching: false, errors: [], sending: false, done: null,
   };
   const program = () => S.options.programs.find((p) => p.key === v.programKey);
@@ -243,7 +243,7 @@ const CLIENT_JS = String.raw`
     try {
       const res = await api('/api/form/submit?p=' + encodeURIComponent(S.paymentId), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
         contactId: v.contact && v.contact.id, dealId: v.dealId, closerId: v.closerId, programKey: v.programKey,
-        optionKey: v.optionKey, total: v.total, rows: v.rows, paidDate: P ? undefined : v.paidDate, noPartner: v.noPartner,
+        optionKey: v.optionKey, total: v.total, rows: v.rows, paidDate: P ? undefined : v.paidDate,
         partnerFirstName: v.partnerFirstName, partnerLastName: v.partnerLastName, partnerEmail: v.partnerEmail, partnerPhone: v.partnerPhone,
       }) });
       v.done = res;
@@ -278,13 +278,17 @@ const CLIENT_JS = String.raw`
     const box = c
       ? h('div', { class: 'picked' }, h('strong', null, c.name), h('div', { class: 'hint' }, [c.email, c.phone].filter(Boolean).join(' · ')),
           h('a', { href: c.url, target: '_blank', rel: 'noopener' }, 'Open in GHL'))
-      : h('div', { class: 'msg warn' }, "We couldn't match this payment to a GHL contact. Find the client below.");
+      : h('div', { class: 'msg warn' }, P ? "We couldn't match this payment to a GHL contact. Find the client below." : 'Find the client below.');
     let dealsEl = null;
     if (c) {
       if (!v.deals.length) dealsEl = h('div', { class: 'msg bad' }, 'This client has no open or won deal in the Catalyst Pipeline. Create or fix the deal in GHL, then search for the client again.');
       else if (v.deals.length > 1) dealsEl = field('Which deal is this sale?', h('div', null, v.deals.map((d) =>
         h('button', { type: 'button', class: 'option' + (d.id === v.dealId ? ' picked' : ''), onclick: () => chooseDeal(d) },
           d.name, h('small', null, [d.status, d.owner ? 'owner ' + d.owner : null, d.value != null ? money(Math.round(d.value * 100)) : null].filter(Boolean).join(' · '))))));
+    }
+    // A matched payment's client is fixed; search only when there was no match (or no payment).
+    if (S.contact) {
+      return h('div', { class: 'card' }, h('h2', null, 'Client'), box, dealsEl ? h('div', { style: 'margin-top:16px' }, dealsEl) : null);
     }
     const q = h('input', { placeholder: 'Paste the GHL contact link, an email, or a name' });
     const go = () => q.value.trim().length >= 2 && search(q.value.trim());
@@ -297,7 +301,7 @@ const CLIENT_JS = String.raw`
       h('h2', null, 'Client'),
       box, dealsEl ? h('div', { style: 'margin-top:16px' }, dealsEl) : null,
       h('div', { style: 'margin-top:20px' },
-        h('label', null, c ? 'Wrong client?' : 'Find the client'),
+        h('label', null, c ? 'Pick a different client' : 'Find the client *'),
         h('div', { class: 'actions' }, q, h('button', { type: 'button', class: 'ghost', onclick: go, disabled: v.searching }, v.searching ? 'Searching' : 'Search')),
         results));
   }
@@ -305,7 +309,7 @@ const CLIENT_JS = String.raw`
   function closerCard() {
     return h('div', { class: 'card' },
       h('h2', null, 'Closer'),
-      field('Who closed this sale?', select(v.closerId || '', [['', 'Pick the closer']].concat(S.options.closers.map((u) => [u.id, u.name])),
+      field('Who closed this sale? *', select(v.closerId || '', [['', 'Pick the closer']].concat(S.options.closers.map((u) => [u.id, u.name])),
         (x) => { v.closerId = x; }),
         'Filled in from the client\'s last closer call. Change it if someone else closed.'));
   }
@@ -323,7 +327,7 @@ const CLIENT_JS = String.raw`
         h('div', { class: 'summary num' }, planLabel(o.rows) + ' = ' + money(o.rows.reduce((s2, r) => s2 + r.count * r.amountCents, 0))),
         h('button', { type: 'button', class: 'link', style: 'margin-top:6px', onclick: editAsCustom }, 'Change amounts or dates'));
     } else if (o && (o.kind === 'full' || o.kind === 'financing')) {
-      body = h('div', { class: 'grid' }, field('Total investment ($)', text('total', { inputmode: 'decimal', class: 'num', placeholder: 'e.g. 7000' })));
+      body = h('div', { class: 'grid' }, field('Total investment ($) *', text('total', { inputmode: 'decimal', class: 'num', placeholder: 'e.g. 7000' })));
     } else if (o && o.kind === 'custom') {
       body = h('div', null, rowsEl,
         h('button', { type: 'button', class: 'link', onclick: () => { v.rows.push({ count: 1, amount: '', interval: 'month' }); render(); } }, '+ Add payments'));
@@ -331,8 +335,8 @@ const CLIENT_JS = String.raw`
     const card = h('div', { class: 'card' },
       h('h2', null, 'Program and payment'),
       h('div', { class: 'grid' },
-        field('Program', select(v.programKey, [['', 'Pick the program']].concat(S.options.programs.map((p) => [p.key, p.name])), (x) => { v.programKey = x; v.optionKey = ''; v.rows = []; if (x) guessOption(pre.paymentType); render(); })),
-        field('Payment option', select(v.optionKey, [['', v.programKey ? 'Pick how they are paying' : 'Pick the program first']].concat(options().map((x) => [x.key, x.label])), (x) => setOption(x), { disabled: !v.programKey }))),
+        field('Program *', select(v.programKey, [['', 'Pick the program']].concat(S.options.programs.map((p) => [p.key, p.name])), (x) => { v.programKey = x; v.optionKey = ''; v.rows = []; if (x) guessOption(pre.paymentType); render(); })),
+        field('Payment option *', select(v.optionKey, [['', v.programKey ? 'Pick how they are paying' : 'Pick the program first']].concat(options().map((x) => [x.key, x.label])), (x) => setOption(x), { disabled: !v.programKey }))),
       body,
       o ? h('div', { style: 'margin-top:20px' }, h('label', null, 'What the agreement will say'), previewEl, checksEl) : null);
     if (o && o.kind === 'custom') drawRows();
@@ -361,7 +365,7 @@ const CLIENT_JS = String.raw`
     }));
   }
 
-  let submitBtn;
+  let submitBtn, missingEl;
   function refresh() {
     const pl = plan();
     if (previewEl) {
@@ -372,21 +376,21 @@ const CLIENT_JS = String.raw`
         pl.ok && pl.warnings.length ? h('div', { class: 'msg warn' }, pl.warnings.join(' ') + ' Check before submitting.') : '',
         pl.ok ? h('p', { class: 'hint' }, 'GHL Payment Type: ' + (pl.paymentType || 'left as is (no matching option)')) : '');
     }
-    if (submitBtn) submitBtn.disabled = v.sending || !pl.ok || (!P && !v.paidDate);
+    const missing = [!v.contact && 'client', !v.dealId && 'deal', !v.closerId && 'closer', !v.programKey && 'program',
+      !v.optionKey && 'payment option', !P && !v.paidDate && 'date collected'].filter(Boolean);
+    if (submitBtn) submitBtn.disabled = v.sending || !pl.ok || missing.length > 0;
+    if (missingEl) missingEl.textContent = missing.length ? 'Still needed: ' + missing.join(', ') + '.' : '';
   }
 
   function partnerCard() {
-    const box = h('input', { type: 'checkbox', onchange: (e) => { v.noPartner = e.target.checked; render(); } });
-    box.checked = v.noPartner;
     return h('div', { class: 'card' },
-      h('h2', null, 'Second parent'),
+      h('h2', null, 'Second parent (optional)'),
       h('p', { class: 'hint', style: 'margin:-8px 0 16px' }, "Both parents get their own access. The paying parent is the one who signs. Saved to the contact's Partner fields."),
-      v.noPartner ? null : h('div', { class: 'grid' },
+      h('div', { class: 'grid' },
         field('First name', text('partnerFirstName')),
         field('Last name', text('partnerLastName')),
         field('Email', text('partnerEmail', { type: 'email' })),
-        field('Phone (optional)', text('partnerPhone', { type: 'tel' }))),
-      h('label', { class: 'check' }, box, 'No second parent'));
+        field('Phone', text('partnerPhone', { type: 'tel' }))));
   }
 
   function render() {
@@ -403,7 +407,7 @@ const CLIENT_JS = String.raw`
     app.replaceChildren(
       paymentCard(), clientCard(), closerCard(), planCard(), partnerCard(),
       v.errors.length ? h('div', { class: 'msg bad', style: 'margin-bottom:16px' }, h('ul', null, v.errors.map((e) => h('li', null, e)))) : '',
-      h('div', { class: 'actions' }, submitBtn));
+      h('div', { class: 'actions' }, submitBtn, missingEl = h('span', { class: 'hint', style: 'margin:0' })));
     refresh();
   }
   render();

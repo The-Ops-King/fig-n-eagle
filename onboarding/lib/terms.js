@@ -33,14 +33,19 @@ const countRows = (rows) => rows.reduce((s, r) => s + r.count, 0);
 //               paymentTypeByCount: { "1": "PIF", "2": "2- Pay", ... } }
 // kind: 'plan' (fixed rows), 'full' (closer types the amount), 'financing', 'custom'.
 export function paymentOptions(program, settings) {
+  // Order: PIF presets, PIF (other amount), financing, payment plans, deposit, custom.
   const byCount = settings.paymentTypeByCount || {};
-  const out = (program?.presets || []).map((p, i) => {
+  const presets = (program?.presets || []).map((p, i) => {
     const rows = p.rows.map((r) => ({ count: Number(r.count), amountCents: toCents(r.amount), interval: r.count > 1 ? (r.interval || 'month') : '' }));
-    return { key: `preset:${i}`, kind: 'plan', label: p.label || rows.map((r) => `${r.count} x ${money(r.amountCents)}`).join(' + '), rows,
+    const pif = rows.length === 1 && rows[0].count === 1;
+    return { key: `preset:${i}`, kind: 'plan', pif, rows,
+      label: p.label || (pif ? `PIF ${money(rows[0].amountCents)}` : rows.map((r) => `${r.count} x ${money(r.amountCents)}`).join(' + ')),
       paymentType: p.paymentType ?? byCount[String(countRows(rows))] ?? null };
   });
-  out.push({ key: 'full', kind: 'full', label: 'Paid in full (other amount)', paymentType: byCount['1'] ?? null });
-  for (const name of settings.financing || []) out.push({ key: `financing:${name}`, kind: 'financing', provider: name, label: `${name} financing`, paymentType: name });
+  const out = presets.filter((p) => p.pif);
+  out.push({ key: 'full', kind: 'full', label: 'PIF (other amount)', paymentType: byCount['1'] ?? null });
+  for (const name of settings.financing || []) out.push({ key: `financing:${name}`, kind: 'financing', provider: name, label: `Financing - ${name}`, paymentType: name });
+  out.push(...presets.filter((p) => !p.pif));
   if (settings.deposit) out.push({ key: 'deposit', kind: 'custom', label: `${money(settings.deposit.amountCents)} deposit, balance later`, deposit: settings.deposit.amountCents, paymentType: settings.deposit.paymentType ?? null });
   out.push({ key: 'custom', kind: 'custom', label: 'Custom plan', paymentType: null });
   return out;

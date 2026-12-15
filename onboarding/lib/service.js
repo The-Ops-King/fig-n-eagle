@@ -250,7 +250,7 @@ export async function formState(deps, paymentId) {
   };
 }
 
-// "Wrong client?": a pasted GHL contact link, an email, or a name.
+// Finding the client when the payment didn't match one (or there is no payment): a pasted GHL contact link, an email, or a name.
 export async function searchClients(deps, query) {
   const { ghl } = deps;
   const q = String(query || '').trim();
@@ -321,10 +321,9 @@ export async function submitForm(deps, paymentId, body) {
 
   const trim = (x) => String(x || '').trim();
   const partner = { firstName: trim(body.partnerFirstName), lastName: trim(body.partnerLastName), email: trim(body.partnerEmail).toLowerCase(), phone: trim(body.partnerPhone) };
-  if (!body.noPartner) {
-    if (!partner.firstName) errors.push("Enter the second parent's first name, or tick \"No second parent\".");
-    if (!EMAIL.test(partner.email)) errors.push("Enter the second parent's email, or tick \"No second parent\".");
-  }
+  // The second parent is optional; whatever is entered must be usable.
+  if (partner.email && !EMAIL.test(partner.email)) errors.push("The second parent's email doesn't look right.");
+  const hasPartner = Object.values(partner).some(Boolean);
 
   const settings = paymentSettings(cfg);
   const option = program ? paymentOptions(program, settings).find((o) => o.key === body.optionKey) : null;
@@ -380,7 +379,7 @@ export async function submitForm(deps, paymentId, body) {
   });
 
   // The second parent lives on the contact (Partner fields), where the onboarding invites read it.
-  if (!body.noPartner) {
+  if (hasPartner) {
     const cf = cfg.ghl.contactFields || {};
     const contactFields = {};
     const putC = (key, value) => { if (cf[key] && value) contactFields[cf[key]] = value; };
@@ -394,7 +393,7 @@ export async function submitForm(deps, paymentId, body) {
     `Closer form submitted (onboarding app).`,
     `Program: ${program.name}. Payment option: ${option.label}${plan.paymentType ? ` (${plan.paymentType})` : ''}. Plan: ${planLabel(plan.rows)}.`,
     terms,
-    body.noPartner ? 'No second parent.' : `Second parent: ${[partner.firstName, partner.lastName].filter(Boolean).join(' ')}, ${partner.email}${partner.phone ? `, ${partner.phone}` : ''}.`,
+    !hasPartner ? 'No second parent entered.' : `Second parent: ${[partner.firstName, partner.lastName].filter(Boolean).join(' ')}, ${partner.email}${partner.phone ? `, ${partner.phone}` : ''}.`,
     `Closer: ${closerName}. ${manual ? 'No payment on file; entered by the closer.' : `Whop payment ${payment.id}.`}`,
   ].join('\n');
   await ghl.addNote(body.contactId, note).catch((e) => console.error('note failed', e));
@@ -402,7 +401,7 @@ export async function submitForm(deps, paymentId, body) {
   const submission = {
     contactId: body.contactId, dealId: deal.id, programKey: program.key, option: option.key, paymentType: plan.paymentType,
     kind: plan.kind, provider: plan.provider, rows: plan.rows, totalCents: plan.totalCents, terms,
-    partner: body.noPartner ? null : partner, closer: closerName, warnings: plan.warnings,
+    partner: hasPartner ? partner : null, closer: closerName, warnings: plan.warnings,
   };
   await store.update(paymentId, {
     status: 'submitted', submitted_at: new Date(now(deps)).toISOString(), submission,

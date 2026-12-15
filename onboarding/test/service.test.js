@@ -142,7 +142,7 @@ test('submit rejects bad input with every reason at once', async () => {
   await assert.rejects(submitForm(deps, 'pay_1', goodBody({ optionKey: 'custom', rows: [{ amount: '3500' }, { count: 2, amount: '', interval: 'fortnight' }], partnerEmail: 'nope', closerId: '' })), (e) => {
     assert.ok(e.errors.some((x) => /Row 2: amount/.test(x)));
     assert.ok(e.errors.some((x) => /Row 2: pick how often/.test(x)));
-    assert.ok(e.errors.some((x) => /second parent's email/.test(x)));
+    assert.ok(e.errors.some((x) => /second parent's email doesn't look right/.test(x)));
     assert.ok(e.errors.some((x) => /Pick the closer/.test(x)));
     return true;
   });
@@ -152,10 +152,10 @@ test('submit rejects bad input with every reason at once', async () => {
   await assert.rejects(submitForm(deps, 'pay_1', goodBody({ dealId: 'dx' })), /isn't this client's deal/);
 });
 
-test('no second parent is allowed when ticked', async () => {
+test('second parent is optional', async () => {
   const { receive, deps, ghl } = setup();
   await receive();
-  await submitForm(deps, 'pay_1', goodBody({ noPartner: true, partnerFirstName: '', partnerEmail: '' }));
+  await submitForm(deps, 'pay_1', goodBody({ partnerFirstName: '', partnerLastName: '', partnerEmail: '' }));
   assert.equal(ghl.calls.find((c) => c[0] === 'updateContact'), undefined);
 });
 

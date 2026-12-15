@@ -10,7 +10,8 @@ export async function demoDeps({ baseUrl, now = Date.now() } = {}) {
       { key: 'live', name: 'Mentor Family LIVE', whopProductIds: ['prod_live'], presets: [
         { rows: [{ count: 1, amount: 7000 }] },
         { rows: [{ count: 2, amount: 3500, interval: 'month' }] },
-        { rows: [{ count: 4, amount: 1875, interval: 'month' }] },
+        { rows: [{ count: 3, amount: 2300, interval: 'month' }] },
+        { rows: [{ count: 4, amount: 1500, interval: 'month' }] },
       ] },
       { key: 'capability', name: 'Capability Series', whopProductIds: ['prod_cap'], presets: [{ rows: [{ count: 1, amount: 997 }] }] },
     ],
@@ -38,7 +39,7 @@ export async function demoDeps({ baseUrl, now = Date.now() } = {}) {
   const events = [
     paymentEvent({ id: 'pay_1', paid_at: '2026-12-15T14:00:00Z', line_items: [{ product_id: 'prod_live', product_title: 'Mentor Family LIVE' }] }),
     paymentEvent({ id: 'pay_2', paid_at: '2026-12-15T11:30:00Z', customer_email: 'priya@shah.com', user: { name: 'Priya Shah' }, total: { amount: '1000.00', currency: 'usd' } }),
-    paymentEvent({ id: 'pay_3', paid_at: '2026-12-14T20:10:00Z', customer_email: 'mark@ruiz.com', user: { name: 'Mark Ruiz' }, total: { amount: '1875.00', currency: 'usd' } }),
+    paymentEvent({ id: 'pay_3', paid_at: '2026-12-14T20:10:00Z', customer_email: 'mark@ruiz.com', user: { name: 'Mark Ruiz' }, total: { amount: '1500.00', currency: 'usd' } }),
     paymentEvent({ id: 'pay_4', paid_at: '2026-12-14T16:45:00Z', customer_email: 'sam@unknown.com', user: { name: 'Sam Okafor' }, total: { amount: '7000.00', currency: 'usd' } }),
   ];
   for (const ev of events) {
