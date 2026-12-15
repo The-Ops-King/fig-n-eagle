@@ -31,8 +31,8 @@ function sql() {
   };
 }
 
-const COLUMNS = new Set(['status', 'reason', 'attempts', 'error', 'contact_id', 'deal_id', 'closer_user_id', 'notify_slack_id',
-  'form_sent_at', 'nudged_at', 'escalated_at', 'submitted_at', 'submission', 'program_key']);
+const COLUMNS = new Set(['status', 'reason', 'attempts', 'error', 'contact_id', 'deal_id', 'closer_user_id',
+  'submitted_at', 'submission', 'program_key']);
 
 // The store the service uses. Tests swap in memoryStore() with the same methods.
 export function neonStore(client) {
@@ -60,19 +60,16 @@ export function neonStore(client) {
       const assignments = sets.map((k, i) => `${k} = $${i + 1}`).join(', ');
       await raw.query(`UPDATE payments SET ${assignments} WHERE id = $${sets.length + 1} AND client = $${sets.length + 2}`, [...values, id, client]);
     },
-    // Another payment already holding a form for this deal (sent or submitted), if any.
+    // Another payment already holding a form for this deal (open or submitted), if any.
     async formForDeal(dealId, exceptId) {
       const rows = await q`SELECT * FROM payments WHERE client = ${client} AND deal_id = ${dealId} AND id <> ${exceptId}
-        AND status IN ('sent', 'submitted') ORDER BY received_at LIMIT 1`;
+        AND status IN ('open', 'submitted') ORDER BY received_at LIMIT 1`;
       return rows[0] || null;
     },
-    // Payments that started a sale (form sent, waiting, failed or done) since an ISO time.
+    // Payments that started a sale (form open, waiting, failed or done) since an ISO time.
     async recent(since) {
-      return q`SELECT * FROM payments WHERE client = ${client} AND status IN ('received', 'error', 'sent', 'submitted')
+      return q`SELECT * FROM payments WHERE client = ${client} AND status IN ('received', 'error', 'open', 'submitted')
         AND COALESCE(paid_at, received_at) >= ${since} ORDER BY COALESCE(paid_at, received_at) DESC LIMIT 200`;
-    },
-    async openForms() {
-      return q`SELECT * FROM payments WHERE client = ${client} AND status = 'sent' ORDER BY form_sent_at`;
     },
     async retryable(maxAttempts) {
       return q`SELECT * FROM payments WHERE client = ${client} AND status IN ('received', 'error')

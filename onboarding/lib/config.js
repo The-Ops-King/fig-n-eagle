@@ -25,9 +25,10 @@ export function validate(cfg) {
   const keys = new Set();
   const products = new Set();
   for (const p of cfg.programs) {
-    need(p.key && p.name && Array.isArray(p.whopProductIds) && Array.isArray(p.presets), `program incomplete: ${JSON.stringify(p)}`);
-    need(!keys.has(p.key), `duplicate program key ${p.key}`);
+    need(p.key && p.name && p.tag && Array.isArray(p.whopProductIds) && Array.isArray(p.presets), `program incomplete: ${JSON.stringify(p)}`);
+    need(!keys.has(p.key) && !keys.has(p.tag), `duplicate program key or tag ${p.key}`);
     keys.add(p.key);
+    keys.add(p.tag);
     for (const id of p.whopProductIds) { need(!products.has(id), `Whop product ${id} is in two programs`); products.add(id); }
     for (const preset of p.presets) need(Array.isArray(preset.rows) && preset.rows.length, `preset without rows in ${p.key}`);
   }
@@ -38,9 +39,6 @@ export function validate(cfg) {
     need(cfg.paymentTypes.includes(t), `payment type ${t} isn't in paymentTypes (the GHL Payment Type options)`);
   }
   need(Array.isArray(cfg.whop?.firstPaymentReasons) && cfg.whop.firstPaymentReasons.length, 'whop.firstPaymentReasons required');
-  need(cfg.slack?.manager?.slackUserId, 'slack.manager.slackUserId required');
-  const bh = cfg.businessHours;
-  need(bh && Array.isArray(bh.days) && Number.isInteger(bh.start) && Number.isInteger(bh.end) && bh.start < bh.end, 'businessHours invalid');
 }
 
 // The settings paymentOptions() in terms.js takes (amounts in cents).

@@ -12,20 +12,18 @@ CREATE TABLE IF NOT EXISTS payments (
   email             TEXT,
   name              TEXT,
   paid_at           TIMESTAMPTZ,
-  -- received | ignored | duplicate | sent | submitted | error
+  -- received | ignored | duplicate | open | submitted | error
   status            TEXT        NOT NULL DEFAULT 'received',
-  reason            TEXT,                                -- why ignored / why it went to the channel
+  reason            TEXT,                                -- why ignored / what couldn't be matched
   attempts          INT         NOT NULL DEFAULT 0,
   error             TEXT,
   contact_id        TEXT,                                -- matched (or later chosen) GHL contact
   deal_id           TEXT,                                -- matched (or later chosen) sales deal
-  closer_user_id    TEXT,                                -- GHL user the form went to
-  notify_slack_id   TEXT,                                -- who got the DM (NULL when posted to the channel)
-  form_sent_at      TIMESTAMPTZ,
-  nudged_at         TIMESTAMPTZ,
-  escalated_at      TIMESTAMPTZ,
+  closer_user_id    TEXT,                                -- closer picked from the last closer appointment
   submitted_at      TIMESTAMPTZ,
   submission        JSONB
 );
-CREATE INDEX IF NOT EXISTS payments_open_forms ON payments (client, status) WHERE status IN ('received', 'error', 'sent');
+-- payments_open replaced payments_open_forms when the 'sent' status became 'open'.
+DROP INDEX IF EXISTS payments_open_forms;
+CREATE INDEX IF NOT EXISTS payments_open ON payments (client, status) WHERE status IN ('received', 'error', 'open');
 CREATE INDEX IF NOT EXISTS payments_deal ON payments (client, deal_id);

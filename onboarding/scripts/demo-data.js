@@ -2,18 +2,18 @@
 // the real presets per program come from David and go in config/<client>.json.
 import { normalizePayment } from '../lib/whop.js';
 import { processPayment } from '../lib/service.js';
-import { testConfig, fakeGhl, fakeSlack, memoryStore, paymentEvent } from '../test/fakes.js';
+import { testConfig, fakeGhl, memoryStore, paymentEvent } from '../test/fakes.js';
 
-export async function demoDeps({ baseUrl, now = Date.now() } = {}) {
+export async function demoDeps({ now = Date.now() } = {}) {
   const cfg = testConfig({
     programs: [
-      { key: 'live', name: 'Mentor Family LIVE', whopProductIds: ['prod_live'], presets: [
+      { key: 'live', name: 'Mentor Family LIVE', tag: 'program-live', whopProductIds: ['prod_live'], presets: [
         { rows: [{ count: 1, amount: 7000 }] },
         { rows: [{ count: 2, amount: 3500, interval: 'month' }] },
         { rows: [{ count: 3, amount: 2300, interval: 'month' }] },
         { rows: [{ count: 4, amount: 1500, interval: 'month' }] },
       ] },
-      { key: 'capability', name: 'Capability Series', whopProductIds: ['prod_cap'], presets: [{ rows: [{ count: 1, amount: 997 }] }] },
+      { key: 'capability', name: 'Capability Series', tag: 'program-capability', whopProductIds: ['prod_cap'], presets: [{ rows: [{ count: 1, amount: 997 }] }] },
     ],
     paymentTypes: ['PIF', 'Klarna', 'Split-It', 'Clarity', '2- Pay', '3-Pay', '4-Pay $997', '$997 Deposit'],
     intervals: ['week', '2 weeks', 'month', '2 months'],
@@ -35,7 +35,7 @@ export async function demoDeps({ baseUrl, now = Date.now() } = {}) {
     { contactId: 'c2', assignedUserId: 'kasia', startTime: '2026-12-11T18:00:00Z', appointmentStatus: 'showed', calendarId: 'cal' },
     { contactId: 'c3', assignedUserId: 'rosaline', startTime: '2026-12-13T18:00:00Z', appointmentStatus: 'showed', calendarId: 'cal' },
   ];
-  const deps = { cfg, ghl, slack: fakeSlack({ 'vince@fe.test': 'U1', 'kasia@fe.test': 'U2', 'rosaline@fe.test': 'U3' }), store: memoryStore(), baseUrl, secret: 'preview', now: () => now };
+  const deps = { cfg, ghl, store: memoryStore(), secret: 'preview', now: () => now };
   const events = [
     paymentEvent({ id: 'pay_1', paid_at: '2026-12-15T14:00:00Z', line_items: [{ product_id: 'prod_live', product_title: 'Mentor Family LIVE' }] }),
     paymentEvent({ id: 'pay_2', paid_at: '2026-12-15T11:30:00Z', customer_email: 'priya@shah.com', user: { name: 'Priya Shah' }, total: { amount: '1000.00', currency: 'usd' } }),

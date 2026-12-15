@@ -2,49 +2,44 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizePayment } from '../lib/whop.js';
 import { processPayment, submitForm, formState, homeState, searchClients, runCron, FormError } from '../lib/service.js';
-import { readToken } from '../lib/token.js';
-import { testConfig, fakeGhl, fakeSlack, memoryStore, paymentEvent } from './fakes.js';
+import { testConfig, fakeGhl, memoryStore, paymentEvent } from './fakes.js';
 
 const NOW = Date.parse('2026-12-15T14:05:00Z'); // Tue 9:05 AM ET
-function setup({ ghl = fakeGhl(), slack = fakeSlack(), cfg = testConfig(), now = NOW } = {}) {
+function setup({ ghl = fakeGhl(), cfg = testConfig(), now = NOW } = {}) {
   const store = memoryStore();
   let t = now;
-  const deps = { cfg, ghl, slack, store, baseUrl: 'https://app.test', secret: 'sec', now: () => t };
+  const deps = { cfg, ghl, store, secret: 'sec', now: () => t };
   const receive = async (event = paymentEvent()) => {
     const body = JSON.stringify(event);
     await store.insertPayment(normalizePayment(event), body);
     return processPayment(deps, event.data.id);
   };
-  return { deps, store, ghl, slack, receive, setNow: (x) => { t = x; } };
+  return { deps, store, ghl, receive, setNow: (x) => { t = x; } };
 }
 
 const goodBody = (over = {}) => ({
   contactId: 'c1', dealId: 'd1', closerId: 'vince', programKey: 'live', optionKey: 'preset:1', partnerFirstName: 'John', partnerLastName: 'Doe', partnerEmail: 'John@Example.com', ...over,
 });
 
-test('first payment of a program DMs the deal owner a signed form link', async () => {
-  const { receive, slack, store } = setup();
+test('first payment of a program becomes an open form matched to client, deal and closer', async () => {
+  const { receive, store, ghl } = setup();
   const r = await receive();
-  assert.equal(r.sent, true);
-  assert.equal(slack.sent.length, 1);
-  assert.equal(slack.sent[0].to, 'U_VINCE');
-  const url = new URL(slack.sent[0].blocks[1].elements[0].url);
-  assert.equal(readToken(url.searchParams.get('t'), { secret: 'sec', now: NOW }), 'team');
-  assert.equal(url.searchParams.get('p'), 'pay_1');
+  assert.equal(r.open, true);
+  assert.equal(r.reason, null);
   const row = await store.get('pay_1');
-  assert.equal(row.status, 'sent');
+  assert.equal(row.status, 'open');
   assert.equal(row.deal_id, 'd1');
   assert.equal(row.closer_user_id, 'vince');
+  assert.equal(ghl.calls.length, 0); // nothing written to GHL until the form is submitted
 });
 
-test('renewals and other products are ignored without messages', async () => {
+test('renewals and other products are ignored', async () => {
   const a = setup();
   await a.receive(paymentEvent({ billing_reason: 'subscription_cycle' }));
   assert.equal((await a.store.get('pay_1')).status, 'ignored');
   const b = setup();
   await b.receive(paymentEvent({ product_id: 'prod_cheap' }));
   assert.equal((await b.store.get('pay_1')).status, 'ignored');
-  assert.equal(a.slack.sent.length + b.slack.sent.length, 0);
 });
 
 test('closer = owner of the last closer appointment before the payment; deal owner only as fallback', async () => {
@@ -58,46 +53,45 @@ test('closer = owner of the last closer appointment before the payment; deal own
     appt('kasia', '2026-12-30T15:00:00Z'),
   ] });
   ghl.s.deals[0].assignedTo = 'christos';
-  const { receive, slack } = setup({ ghl });
+  const { receive, store } = setup({ ghl });
   await receive();
-  assert.equal(slack.sent[0].to, 'U_VINCE');
+  assert.equal((await store.get('pay_1')).closer_user_id, 'vince');
 
   // Only closer calendars count when they are configured.
   const ghl2 = fakeGhl({ appointments: [appt('vince', '2026-12-10T15:00:00Z', 'showed', 'cal_other')] });
   ghl2.s.deals[0].assignedTo = 'christos';
   const two = setup({ ghl: ghl2, cfg: testConfig({ ghl: { ...testConfig().ghl, closerCalendarIds: ['cal_a'] } }) });
   await two.receive();
-  assert.equal(two.slack.sent[0].to, 'C_EXC');
-  assert.match(two.slack.sent[0].text, /No closer found/);
+  const row2 = await two.store.get('pay_1');
+  assert.equal(row2.closer_user_id, null);
+  assert.match(row2.reason, /No closer found/);
 
   // No appointments: the deal owner, if they are a closer.
   const three = setup();
   await three.receive();
-  assert.equal(three.slack.sent[0].to, 'U_VINCE');
+  assert.equal((await three.store.get('pay_1')).closer_user_id, 'vince');
 });
 
-test('no contact match goes to the exceptions channel with a working link', async () => {
-  const { receive, slack, store } = setup();
+test('no contact match stays open in the list with the reason', async () => {
+  const { receive, store } = setup();
   await receive(paymentEvent({ customer_email: 'someone@else.com' }));
-  assert.equal(slack.sent[0].to, 'C_EXC');
-  assert.match(slack.sent[0].text, /No GHL contact with the email someone@else.com/);
-  assert.equal((await store.get('pay_1')).status, 'sent');
+  const row = await store.get('pay_1');
+  assert.equal(row.status, 'open');
+  assert.match(row.reason, /No GHL contact with the email someone@else.com/);
 });
 
-test('two live deals is ambiguous: channel, not a guess', async () => {
+test('two live deals is ambiguous: no guess', async () => {
   const ghl = fakeGhl();
   ghl.s.deals.push({ id: 'd2', name: 'Jane 2', contactId: 'c1', pipelineId: 'sales', status: 'won', assignedTo: 'kasia', customFields: [] });
-  const { receive, slack, store } = setup({ ghl });
+  const { receive, store } = setup({ ghl });
   await receive();
-  assert.equal(slack.sent[0].to, 'C_EXC');
   assert.equal((await store.get('pay_1')).deal_id, null);
 });
 
-test('a second first-payment on the same deal does not send a second form', async () => {
-  const { receive, slack, store } = setup();
+test('a second first-payment on the same deal does not open a second form', async () => {
+  const { receive, store } = setup();
   await receive();
   await receive(paymentEvent({ id: 'pay_2' }));
-  assert.equal(slack.sent.length, 1);
   assert.equal((await store.get('pay_2')).status, 'duplicate');
 });
 
@@ -106,13 +100,12 @@ test('failures are stored as errors and the cron retries them', async () => {
   let fail = true;
   const real = ghl.contactByEmail;
   ghl.contactByEmail = async (e) => { if (fail) throw new Error('GHL down'); return real(e); };
-  const { receive, store, deps, slack } = setup({ ghl });
+  const { receive, store, deps } = setup({ ghl });
   await receive();
   assert.equal((await store.get('pay_1')).status, 'error');
   fail = false;
   await runCron(deps);
-  assert.equal((await store.get('pay_1')).status, 'sent');
-  assert.equal(slack.sent.length, 1);
+  assert.equal((await store.get('pay_1')).status, 'open');
 });
 
 test('submit writes the deal and moves it to Won Pending Contract without touching the owner', async () => {
@@ -126,7 +119,12 @@ test('submit writes the deal and moves it to Won Pending Contract without touchi
   assert.equal(body.monetaryValue, 7000);
   assert.equal(body.customFields.f_terms, 'Total investment of $7,000, paid as a payment plan: 2 payments of $3,500 every month, the first paid on December 15, 2026.');
   assert.equal(body.customFields.f_ptype, '2- Pay');
-  assert.equal(body.customFields.f_total, 7000);
+  assert.deepEqual(Object.keys(body.customFields).sort(), ['f_cash', 'f_ptype', 'f_terms']);
+  // The program tag goes on before the stage change that starts the agreement workflow.
+  const names = ghl.calls.map((c) => c[0]);
+  assert.deepEqual(ghl.calls.find((c) => c[0] === 'removeTags')[2], ['program-capability']);
+  assert.deepEqual(ghl.calls.find((c) => c[0] === 'addTags')[2], ['program-live']);
+  assert.ok(names.indexOf('addTags') < names.indexOf('updateOpportunity'));
   assert.equal(body.assignedTo, undefined);
   const contactUpd = ghl.calls.find((c) => c[0] === 'updateContact');
   assert.deepEqual(contactUpd[2].customFields, { p_first: 'John', p_last: 'Doe', p_email: 'john@example.com' });
@@ -184,29 +182,6 @@ test('client search by GHL link, email or name', async () => {
   assert.equal((await searchClients(deps, 'jane@example.com'))[0].id, 'c1');
   assert.equal((await searchClients(deps, 'jane'))[0].id, 'c1');
   assert.deepEqual(await searchClients(deps, 'j'), []);
-});
-
-test('one nudge after 3 working hours, then one escalation to David, then silence', async () => {
-  const { receive, deps, slack, setNow } = setup();
-  await receive(); // Tue 9:05 AM ET
-  slack.sent.length = 0;
-  setNow(Date.parse('2026-12-15T16:00:00Z')); // 11 AM: 2h in
-  await runCron(deps);
-  assert.equal(slack.sent.length, 0);
-  setNow(Date.parse('2026-12-15T17:10:00Z')); // 12:10 PM: 3h in
-  await runCron(deps);
-  assert.equal(slack.sent.length, 1);
-  assert.equal(slack.sent[0].to, 'U_VINCE');
-  setNow(Date.parse('2026-12-16T22:00:00Z')); // Wed 5 PM: not yet end of next business day
-  await runCron(deps);
-  assert.equal(slack.sent.length, 1);
-  setNow(Date.parse('2026-12-16T23:05:00Z')); // Wed 6:05 PM
-  await runCron(deps);
-  assert.equal(slack.sent.length, 2);
-  assert.equal(slack.sent[1].to, 'U_DAVID');
-  setNow(Date.parse('2026-12-20T23:05:00Z'));
-  await runCron(deps);
-  assert.equal(slack.sent.length, 2);
 });
 
 test('custom plan and financing write the right terms and payment type', async () => {

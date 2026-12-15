@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Payment -> closer form -> agreement handoff for Fig & Eagle (Whop + GoHighLevel + Slack).",
+  "description": "Payment -> closer form -> agreement handoff for Fig & Eagle (Whop + GoHighLevel).",
   "engines": { "node": ">=20" },
   "scripts": {
     "test": "node --test test/*.test.js",

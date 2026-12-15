@@ -118,6 +118,14 @@ export function ghlClient(cfg, { fetchImpl = fetch, token = process.env[cfg.ghl.
       return usersList;
     },
 
+    // The program tag the agreement workflow branches on.
+    async addTags(contactId, tags) {
+      return call(`/contacts/${contactId}/tags`, { method: 'POST', body: { tags } });
+    },
+    async removeTags(contactId, tags) {
+      return call(`/contacts/${contactId}/tags`, { method: 'DELETE', body: { tags } });
+    },
+
     async addNote(contactId, body) {
       return call(`/contacts/${contactId}/notes`, { method: 'POST', body: { body } });
     },
