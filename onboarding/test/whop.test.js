@@ -51,3 +51,15 @@ test('first-payment and program filters', () => {
   assert.equal(programFor(cfg, { productIds: ['prod_cap'] }).key, 'cap');
   assert.equal(programFor(cfg, { productIds: ['prod_other'] }), null);
 });
+
+test('program by Whop product name: case and spacing ignored, configured ids win', () => {
+  const cfg = { programs: [{ key: 'live', whopProductIds: [], match: ['mentor family live', 'mf live'] }, { key: 'cap', whopProductIds: ['prod_cap'], match: ['capability'] }] };
+  const named = (...titles) => ({ productIds: ['prod_x'], productTitles: titles });
+  assert.equal(programFor(cfg, named('Mentor  Family LIVE (3 Pay)')).key, 'live');
+  assert.equal(programFor(cfg, named('MF Live Upgrade')).key, 'live');
+  assert.equal(programFor(cfg, named('Capability Series')).key, 'cap');
+  assert.equal(programFor(cfg, named('4 Forces Launch Kit')), null);
+  assert.equal(programFor(cfg, { productIds: ['prod_cap'], productTitles: ['Mentor Family LIVE'] }).key, 'cap');
+  const p = normalizePayment({ data: { id: 'pay_3', line_items: [{ product_id: 'prod_x', product_title: 'Mentor Family LIVE', label: 'Mentor Family LIVE - Deposit' }] } });
+  assert.deepEqual(p.productTitles, ['Mentor Family LIVE', 'Mentor Family LIVE - Deposit']);
+});
