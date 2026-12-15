@@ -1,12 +1,14 @@
 // Minimal Slack Web API client: post to a channel, DM a person, find a person by email.
 const FORM_METHODS = new Set(['users.lookupByEmail']);
 
+// The token is checked on first use, not here: the closer form never calls Slack, so it works
+// before the Slack app is set up.
 export function slackClient({ token = process.env.SLACK_BOT_TOKEN, fetchImpl = fetch } = {}) {
-  if (!token) throw new Error('Missing env SLACK_BOT_TOKEN');
   const emailCache = new Map();
 
   // Slack reads JSON only on write methods; read methods must be form-encoded.
   async function api(method, body) {
+    if (!token) throw new Error('Missing env SLACK_BOT_TOKEN');
     const form = FORM_METHODS.has(method);
     for (let attempt = 0; ; attempt++) {
       const res = await fetchImpl(`https://slack.com/api/${method}`, {
