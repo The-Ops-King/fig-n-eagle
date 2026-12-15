@@ -44,3 +44,9 @@ test('custom field values in any of GHL’s shapes', () => {
   const rec = { customFields: [{ id: 'a', fieldValueString: 'x' }, { id: 'b', fieldValue: 'y' }, { id: 'c', fieldValueNumber: 5 }, { id: 'd', fieldValueString: '' }] };
   assert.deepEqual(['a', 'b', 'c', 'd', 'z', null].map((id) => fieldValue(rec, id)), ['x', 'y', 5, null, null, null]);
 });
+
+test('slack client without a token only fails when it is called', async () => {
+  const { slackClient } = await import('../lib/slack.js');
+  const slack = slackClient({ token: '', fetchImpl: () => { throw new Error('no fetch'); } });
+  await assert.rejects(slack.post('C1', 'hi'), /Missing env SLACK_BOT_TOKEN/);
+});
