@@ -24,19 +24,45 @@ const DEAD_APPOINTMENT = new Set(['cancelled', 'invalid']);
 // A call booked this soon after the payment still counts (GHL times can lack an offset).
 const APPOINTMENT_GRACE_MS = 12 * 3600e3;
 
+const lower = (x) => String(x || '').toLowerCase();
+
+// Who the closers are, read from GHL each time: the team members of the closer calendars
+// (ghl.closerCalendars: calendars in these groups, or whose name contains one of these names), so
+// adding someone to a closer calendar in GHL is all it takes. ghl.notClosers never count. When no
+// calendar matches (or GHL won't list them), every user but notClosers counts, and any calendar does.
+export async function closerScope(deps) {
+  const { cfg, ghl } = deps;
+  const cc = cfg.ghl.closerCalendars || {};
+  const groupIds = cc.groupIds || [];
+  const names = (cc.names || []).map(lower);
+  const [users, all] = await Promise.all([
+    ghl.users(),
+    groupIds.length || names.length ? ghl.calendars().catch((e) => { console.error('calendars failed', e); return []; }) : [],
+  ]);
+  const calendars = all.filter((c) => c.isActive !== false && (groupIds.includes(c.groupId) || names.some((n) => lower(c.name).includes(n))));
+  const members = new Set(calendars.flatMap((c) => (c.teamMembers || []).map((t) => t.userId)));
+  const notCloser = new Set(cfg.ghl.notClosers || []);
+  return {
+    users,
+    closers: users.filter((u) => !notCloser.has(u.id) && (!calendars.length || members.has(u.id))),
+    calendarIds: calendars.length ? new Set(calendars.map((c) => c.id)) : null,
+  };
+}
+
 // Who closed the sale, the same way Catalyst credits it: the owner of the client's last closer
-// appointment before the payment (not cancelled, not an onboarding/support user, on a closer
-// calendar when ghl.closerCalendarIds is set). The deal owner is only a fallback, because the
-// onboarding handoff reassigns it. null when neither gives a closer.
-export async function pickCloser(deps, { contactId, deal = null, before = null } = {}) {
+// appointment before the payment (on a closer calendar, not cancelled, not an onboarding/support
+// user; whoever owned it, even if they have since left the calendar). The deal owner is only a
+// fallback, and only when they are a closer, because the onboarding handoff reassigns it.
+// null when neither gives a closer.
+export async function pickCloser(deps, { contactId, deal = null, before = null, ownerFallback = true, scope = null } = {}) {
   const { cfg, ghl } = deps;
   const id = contactId || deal?.contactId;
-  const [users, appts] = await Promise.all([
-    ghl.users(),
+  const [sc, appts] = await Promise.all([
+    scope || closerScope(deps),
     id ? ghl.contactAppointments(id).catch((e) => { console.error('appointments failed', e); return []; }) : [],
   ]);
-  const isCloser = (id) => Boolean(id) && !cfg.ghl.notClosers.includes(id) && users.some((u) => u.id === id);
-  const calendars = cfg.ghl.closerCalendarIds?.length ? new Set(cfg.ghl.closerCalendarIds) : null;
+  const isCloser = (id) => Boolean(id) && !cfg.ghl.notClosers.includes(id) && sc.users.some((u) => u.id === id);
+  const calendars = sc.calendarIds;
   const cutoff = (before ? Date.parse(before) : now(deps)) + APPOINTMENT_GRACE_MS;
   {
     const last = appts
@@ -48,7 +74,7 @@ export async function pickCloser(deps, { contactId, deal = null, before = null }
       .sort((x, y) => y.t - x.t)[0];
     if (last) return last.a.assignedUserId;
   }
-  return isCloser(deal?.assignedTo) ? deal.assignedTo : null;
+  return ownerFallback && sc.closers.some((u) => u.id === deal?.assignedTo) ? deal.assignedTo : null;
 }
 
 const userName = (users, id) => {
@@ -78,7 +104,8 @@ export async function processPayment(deps, paymentId) {
     }
     const program = programFor(cfg, payment);
     if (!program) {
-      await store.update(paymentId, { status: 'ignored', reason: `Not a high-ticket product (${payment.productIds.join(', ') || 'no product id'})` });
+      const product = [payment.productTitles.join(' / '), payment.productIds.join(', ')].filter(Boolean).join(', ') || 'no product name or id';
+      await store.update(paymentId, { status: 'ignored', reason: `Not a program product (${product})` });
       return { ignored: true };
     }
 
@@ -100,7 +127,13 @@ export async function processPayment(deps, paymentId) {
       }
     }
 
-    const closerId = contact ? await pickCloser(deps, { contactId: contact.id, deal, before: payment.paidAt }) : null;
+    const closerId = contact ? await pickCloser(deps, { contactId: contact.id, deal, before: payment.paidAt, ownerFallback: !program.requiresCloser }) : null;
+    // Programs that are also sold at checkout with no call (requiresCloser) only need a form when a closer sold them.
+    if (program.requiresCloser && !closerId) {
+      await store.update(paymentId, { status: 'ignored', program_key: program.key, contact_id: contact?.id || null,
+        reason: contact ? 'Bought at checkout (no closer call before the payment)' : `Bought at checkout (no GHL contact with the email ${payment.email || '(none)'})` });
+      return { ignored: true };
+    }
     if (contact && !closerId) reason = 'No closer found (no closer appointment, and the deal owner is not a closer)';
 
     await store.update(paymentId, {
@@ -170,21 +203,22 @@ export async function homeState(deps, { days = 30 } = {}) {
   };
 }
 
-const formOptions = (cfg, users) => ({
-  programs: cfg.programs.map((p) => ({ key: p.key, name: p.name, presets: p.presets })),
-  payment: paymentSettings(cfg),
-  intervals: cfg.intervals || [],
-  closers: users.filter((u) => !cfg.ghl.notClosers.includes(u.id))
-    .map((u) => ({ id: u.id, name: userName(users, u.id) }))
-    .sort((a, b) => a.name.localeCompare(b.name)),
-});
+// The closer dropdown lists the closers from GHL, plus the matched closer if they're no longer on a closer calendar.
+const formOptions = (cfg, scope, closerId = null) => {
+  const list = scope.closers.some((u) => u.id === closerId) ? scope.closers : scope.closers.concat(scope.users.filter((u) => u.id === closerId));
+  return {
+    programs: cfg.programs.map((p) => ({ key: p.key, name: p.name })),
+    payment: paymentSettings(cfg),
+    intervals: cfg.intervals || [],
+    closers: list.map((u) => ({ id: u.id, name: userName(scope.users, u.id) })).sort((a, b) => a.name.localeCompare(b.name)),
+  };
+};
 
 // The form with no payment on file (the payment didn't come through Whop, or didn't match).
 export async function newFormState(deps) {
-  const users = await deps.ghl.users();
   return {
     status: 'new', submitted: null, payment: null, programKey: null, contact: null, deals: [], dealId: null,
-    closerId: null, partner: {}, options: formOptions(deps.cfg, users),
+    closerId: null, partner: {}, options: formOptions(deps.cfg, await closerScope(deps)),
   };
 }
 
@@ -194,15 +228,15 @@ export async function formState(deps, paymentId) {
   const row = await store.get(paymentId);
   if (!row) return null;
   const payment = normalizePayment(parseRaw(row));
-  const [users, contact, deals] = await Promise.all([
-    ghl.users(),
+  const [scope, contact, deals] = await Promise.all([
+    closerScope(deps),
     row.contact_id ? ghl.contact(row.contact_id) : null,
     row.contact_id ? ghl.salesDeals(row.contact_id) : [],
   ]);
+  const users = scope.users;
   const program = programOf(cfg, row, payment);
   const deal = deals.find((d) => d.id === row.deal_id) || (deals.length === 1 ? deals[0] : null);
-  const closerId = row.closer_user_id || (contact ? await pickCloser(deps, { contactId: contact.id, deal, before: payment.paidAt }) : null);
-  const meta = payment.metadata || {};
+  const closerId = row.closer_user_id || (contact ? await pickCloser(deps, { contactId: contact.id, deal, before: payment.paidAt, scope }) : null);
   return {
     status: row.status,
     submitted: row.status === 'submitted' ? { at: row.submitted_at, ...(typeof row.submission === 'string' ? JSON.parse(row.submission) : row.submission) } : null,
@@ -217,7 +251,7 @@ export async function formState(deps, paymentId) {
     dealId: deal?.id || null,
     closerId,
     partner: partnerPrefill(cfg, contact, payment.metadata),
-    options: formOptions(cfg, users),
+    options: formOptions(cfg, scope, closerId),
   };
 }
 
@@ -242,10 +276,12 @@ export async function searchClients(deps, query) {
 
 // A client picked on the form: their live deals and the partner already saved on them.
 export async function clientDetails(deps, contactId) {
-  const [users, deals, contact] = await Promise.all([deps.ghl.users(), deps.ghl.salesDeals(contactId), deps.ghl.contact(contactId)]);
+  const [scope, deals, contact] = await Promise.all([closerScope(deps), deps.ghl.salesDeals(contactId), deps.ghl.contact(contactId)]);
+  const closerId = await pickCloser(deps, { contactId, deal: deals[0] || null, scope });
   return {
-    deals: deals.map((d) => dealView(deps, d, users)),
-    closerId: await pickCloser(deps, { contactId, deal: deals[0] || null }),
+    deals: deals.map((d) => dealView(deps, d, scope.users)),
+    closerId,
+    closer: closerId && !scope.closers.some((u) => u.id === closerId) ? { id: closerId, name: userName(scope.users, closerId) } : null,
     partner: partnerOf(deps.cfg, contact),
   };
 }
@@ -296,10 +332,10 @@ export async function submitForm(deps, paymentId, body) {
   const hasPartner = Object.values(partner).some(Boolean);
 
   const settings = paymentSettings(cfg);
-  const option = program ? paymentOptions(program, settings).find((o) => o.key === body.optionKey) : null;
+  const option = paymentOptions(settings).find((o) => o.key === body.optionKey) || null;
   const plan = buildPlan({ option, input: { total: body.total, rows: body.rows }, paidCents: payment?.amountCents ?? null,
     intervals: cfg.intervals || [], paymentTypeByCount: settings.paymentTypeByCount });
-  if (program) errors.push(...plan.errors);
+  errors.push(...plan.errors);
 
   if (body.dealId) {
     if (!deal || deal.contactId !== body.contactId || deal.pipelineId !== cfg.ghl.salesPipelineId) errors.push("That deal isn't this client's deal in the Catalyst Pipeline.");

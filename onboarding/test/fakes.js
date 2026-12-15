@@ -11,10 +11,10 @@ export function testConfig(over = {}) {
       contactFields: { partnerFirstName: 'p_first', partnerLastName: 'p_last', partnerEmail: 'p_email', partnerPhone: 'p_phone' },
     },
     whop: { webhookSecretEnv: 'W', firstPaymentReasons: ['subscription_create', 'one_time'] },
-    programs: [{ key: 'live', name: 'Mentor Family LIVE', tag: 'program-live', whopProductIds: ['prod_live'], presets: [{ rows: [{ count: 1, amount: 7000 }] }, { rows: [{ count: 2, amount: 3500, interval: 'month' }] }] },
-      { key: 'cap', name: 'Capability Series', tag: 'program-capability', whopProductIds: ['prod_cap'], presets: [] }],
+    programs: [{ key: 'live', name: 'Mentor Family LIVE', tag: 'program-live', match: ['mentor family live'], whopProductIds: ['prod_live'] },
+      { key: 'cap', name: 'Capability Series', tag: 'program-capability', match: ['capability'], requiresCloser: true, whopProductIds: [] }],
     paymentTypes: ['PIF', '2- Pay', '3-Pay', 'Klarna', '$997 Deposit'], intervals: ['week', '2 weeks', 'month'],
-    payment: { financing: ['Klarna'], deposit: { amount: 997, paymentType: '$997 Deposit' }, paymentTypeByCount: { 1: 'PIF', 2: '2- Pay', 3: '3-Pay' } },
+    payment: { financing: ['Klarna'], planCounts: [2, 3, 4], planInterval: 'month', deposit: { amount: 997, paymentType: '$997 Deposit' }, paymentTypeByCount: { 1: 'PIF', 2: '2- Pay', 3: '3-Pay' } },
     ...over,
   };
   validate(cfg);
@@ -27,12 +27,14 @@ export function fakeGhl(seed = {}) {
     contacts: [{ id: 'c1', firstName: 'Jane', lastName: 'Doe', email: 'jane@example.com' }],
     deals: [{ id: 'd1', name: 'Jane Doe', contactId: 'c1', pipelineId: 'sales', status: 'open', assignedTo: 'vince', customFields: [] }],
     appointments: [],
+    calendars: [],
     ...seed,
   };
   const calls = [];
   return {
     s, calls,
     async users() { return s.users; },
+    async calendars() { return s.calendars; },
     async contactAppointments(id) { return s.appointments.filter((a) => a.contactId === id); },
     async contactByEmail(email) { return s.contacts.find((c) => c.email === email) || null; },
     async contact(id) { return s.contacts.find((c) => c.id === id) || null; },

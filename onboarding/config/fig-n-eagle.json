@@ -15,7 +15,18 @@
       "KxzcC49CrSnzVhUukQYD",
       "ACHfIU5r6vEcT3JLLFG5"
     ],
-    "closerCalendarIds": [],
+    "closerCalendars": {
+      "groupIds": [
+        "6yiWwMQmrQy110AFmnwT"
+      ],
+      "names": [
+        "Family Clarity Call",
+        "Family Strategy Call",
+        "Family Consultation Call",
+        "Hot Swap Calls",
+        "Hot Swap On-Call"
+      ]
+    },
     "fields": {
       "paymentType": "IBKZjmcxNpKGpmQzdAzi",
       "cashCollected": "Nf78NPDAYmvLlnAaynll",
@@ -40,15 +51,21 @@
       "key": "live",
       "name": "Mentor Family LIVE",
       "tag": "program-live",
-      "whopProductIds": [],
-      "presets": []
+      "match": [
+        "mentor family live",
+        "mf live"
+      ],
+      "whopProductIds": []
     },
     {
       "key": "capability",
       "name": "Capability Series",
       "tag": "program-capability",
-      "whopProductIds": [],
-      "presets": []
+      "match": [
+        "capability"
+      ],
+      "requiresCloser": true,
+      "whopProductIds": []
     }
   ],
   "paymentTypes": [
@@ -73,6 +90,12 @@
       "Split-It",
       "Clarity"
     ],
+    "planCounts": [
+      2,
+      3,
+      4
+    ],
+    "planInterval": "month",
     "deposit": {
       "amount": 997,
       "paymentType": "$997 Deposit"

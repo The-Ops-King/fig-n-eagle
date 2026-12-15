@@ -165,7 +165,7 @@ const CLIENT_JS = String.raw`
   const pre = () => (deal() && deal().prefill) || pre0;
   const v = {
     contact: S.contact, deals: S.deals, dealId: S.dealId, closerId: S.closerId,
-    programKey: S.programKey || '', optionKey: '', total: '', rows: [],
+    programKey: S.programKey || '', optionKey: '', optionPicked: false, total: pre0.total ? String(pre0.total) : '', rows: [],
     paidDate: todayISO(),
     results: null, searching: false, errors: [], sending: false, done: null,
   };
@@ -173,39 +173,36 @@ const CLIENT_JS = String.raw`
   const PARTNER = ['partnerFirstName', 'partnerLastName', 'partnerEmail', 'partnerPhone'];
   const setPartner = (p) => PARTNER.forEach((k) => { v[k] = (p || {})[k[7].toLowerCase() + k.slice(8)] || ''; });
   setPartner(S.partner);
-  const program = () => S.options.programs.find((p) => p.key === v.programKey);
-  const options = () => paymentOptions(program(), S.options.payment);
+  const OPTIONS = paymentOptions(S.options.payment);
+  const options = () => OPTIONS;
   const option = () => options().find((o) => o.key === v.optionKey);
   const deal = () => v.deals.find((d) => d.id === v.dealId);
   const paidCents = P ? P.amountCents : null;
 
-  // Best guess at the payment option: the one preset that starts with what was charged, else the
-  // one option matching the deal's Payment Type. Never guesses between two.
-  function guessOption(paymentType) {
-    const opts = options();
-    const byCharge = paidCents ? opts.filter((o) => o.kind === 'plan' && o.rows[0].amountCents === paidCents) : [];
-    const byType = paymentType ? opts.filter((o) => o.paymentType === paymentType) : [];
-    const pick = byCharge.length === 1 ? byCharge[0] : byType.length === 1 ? byType[0] : null;
-    if (pick) setOption(pick.key, true);
+  // The payment option follows what was charged against the total (paid in full, an even share of
+  // 2/3/4 payments, the deposit, else a custom plan), until the closer picks one themselves.
+  function guessOption() {
+    if (v.optionPicked) return false;
+    const key = guessOptionKey(options(), { totalCents: toCents(v.total), paidCents, paymentType: pre().paymentType });
+    if (!key || key === v.optionKey) return false;
+    setOption(key, true);
+    return true;
   }
   function setOption(key, quiet) {
     v.optionKey = key;
     const o = option();
-    if (!o) { v.rows = []; return quiet || render(); }
-    if (o.kind === 'full' || o.kind === 'financing') v.total = v.total || (pre().total ? String(pre().total) : paidCents ? dollars(paidCents) : '');
-    if (o.kind === 'custom') {
-      const first = o.deposit || paidCents || null;
-      v.rows = [{ count: 1, amount: first ? dollars(first) : '', interval: '' }, { count: 1, amount: '', interval: 'month' }];
-    }
+    v.rows = o && o.kind === 'custom'
+      ? startingRows(o, toCents(v.total), paidCents, S.options.payment.planInterval).map((r) => ({ count: r.count, amount: r.amountCents ? dollars(r.amountCents) : '', interval: r.interval }))
+      : [];
     if (!quiet) render();
   }
   function editAsCustom() {
-    const o = option();
-    v.optionKey = 'custom';
-    v.rows = customRowsFrom(o.rows).map((r) => ({ count: r.count, amount: dollars(r.amountCents), interval: r.interval }));
+    const rows = plan().rows;
+    v.optionKey = 'custom'; v.optionPicked = true;
+    v.rows = customRowsFrom(rows).map((r) => ({ count: r.count, amount: dollars(r.amountCents), interval: r.interval }));
     render();
   }
-  if (v.programKey) guessOption(pre0.paymentType);
+  guessOption();
 
   function plan() {
     return buildPlan({ option: option(), input: { total: v.total, rows: v.rows }, paidCents, intervals: S.options.intervals, paymentTypeByCount: S.options.payment.paymentTypeByCount });
@@ -215,8 +212,9 @@ const CLIENT_JS = String.raw`
   async function pickContact(c) {
     v.contact = c; v.results = null; v.deals = []; v.dealId = null; render();
     try {
-      const { deals, partner, closerId } = await api('/api/form/deals?contactId=' + encodeURIComponent(c.id));
+      const { deals, partner, closerId, closer } = await api('/api/form/deals?contactId=' + encodeURIComponent(c.id));
       v.deals = deals;
+      if (closer && !S.options.closers.some((u) => u.id === closer.id)) S.options.closers.push(closer);
       if (closerId) v.closerId = closerId;
       // A different client means a different family: show their saved partner, not the previous one.
       setPartner(partner);
@@ -227,7 +225,7 @@ const CLIENT_JS = String.raw`
     v.dealId = d.id;
     const p = d.prefill || {};
     if (p.total && !v.total) v.total = String(p.total);
-    if (!v.optionKey && v.programKey) guessOption(p.paymentType);
+    guessOption();
     render();
   }
   async function search(q) {
@@ -312,32 +310,45 @@ const CLIENT_JS = String.raw`
         'Filled in from the client\'s last closer call. Change it if someone else closed.'));
   }
 
-  let previewEl, checksEl, rowsEl;
+  let previewEl, checksEl, rowsEl, optionEl, planBodyEl, optionHintEl;
   function planCard() {
-    const o = option();
     rowsEl = h('div');
     previewEl = h('div', { class: 'preview' });
     checksEl = h('div');
-    let body = null;
-    if (o && o.kind === 'plan') {
-      body = h('div', { class: 'field' },
-        h('div', { class: 'summary num' }, planLabel(o.rows) + ' = ' + money(sumRows(o.rows))),
-        h('button', { type: 'button', class: 'link', style: 'margin-top:6px', onclick: editAsCustom }, 'Change amounts or dates'));
-    } else if (o && (o.kind === 'full' || o.kind === 'financing')) {
-      body = h('div', { class: 'grid' }, field('Total investment ($) *', text('total', { inputmode: 'decimal', class: 'num', placeholder: 'e.g. 7000' })));
-    } else if (o && o.kind === 'custom') {
-      body = h('div', null, rowsEl,
-        h('button', { type: 'button', class: 'link', onclick: () => { v.rows.push({ count: 1, amount: '', interval: 'month' }); render(); } }, '+ Add payments'));
-    }
+    planBodyEl = h('div');
+    const total = h('input', { value: v.total, inputmode: 'decimal', class: 'num', placeholder: 'e.g. 7000', oninput: (e) => {
+      v.total = e.target.value;
+      if (guessOption()) { optionEl.value = v.optionKey; drawPlanBody(); }
+      else if (option() && option().kind === 'custom' && !v.optionPicked) { setOption(v.optionKey, true); drawPlanBody(); }
+      refresh();
+    } });
+    optionEl = select(v.optionKey, [['', 'Pick how they are paying']].concat(options().map((x) => [x.key, x.label])),
+      (x) => { v.optionPicked = true; setOption(x, true); drawPlanBody(); refresh(); });
     const card = h('div', { class: 'card' },
       h('h2', null, 'Program and payment'),
       h('div', { class: 'grid' },
-        field('Program *', select(v.programKey, [['', 'Pick the program']].concat(S.options.programs.map((p) => [p.key, p.name])), (x) => { v.programKey = x; v.optionKey = ''; v.rows = []; if (x) guessOption(pre().paymentType); render(); })),
-        field('Payment option *', select(v.optionKey, [['', v.programKey ? 'Pick how they are paying' : 'Pick the program first']].concat(options().map((x) => [x.key, x.label])), (x) => setOption(x), { disabled: !v.programKey }))),
-      body,
-      o ? h('div', { style: 'margin-top:20px' }, h('label', null, 'What the agreement will say'), previewEl, checksEl) : null);
-    if (o && o.kind === 'custom') drawRows();
+        field('Program *', select(v.programKey, [['', 'Pick the program']].concat(S.options.programs.map((p) => [p.key, p.name])), (x) => { v.programKey = x; refresh(); })),
+        field('Total contract value ($) *', total, 'The whole price, not what was paid today.'),
+        h('div', { class: 'field' }, h('label', null, 'Payment option *'), optionEl, optionHintEl = h('p', { class: 'hint' }))),
+      planBodyEl,
+      h('div', { style: 'margin-top:20px' }, h('label', null, 'What the agreement will say'), previewEl, checksEl));
+    drawPlanBody();
     return card;
+  }
+  // The part under the dropdowns: the split it works out, or the custom rows.
+  function drawPlanBody() {
+    const o = option();
+    let body = null;
+    if (o && o.kind === 'split' && o.count > 1) {
+      body = h('div', { class: 'field' },
+        h('div', { class: 'summary num', id: 'split' }),
+        h('button', { type: 'button', class: 'link', style: 'margin-top:6px', onclick: editAsCustom }, 'Change amounts or dates'));
+    } else if (o && o.kind === 'custom') {
+      body = h('div', null, rowsEl,
+        h('button', { type: 'button', class: 'link', onclick: () => { v.rows.push({ count: 1, amount: '', interval: S.options.payment.planInterval || 'month' }); drawRows(); refresh(); } }, '+ Add payments'));
+    }
+    planBodyEl.replaceChildren(...(body ? [body] : []));
+    if (o && o.kind === 'custom') drawRows();
   }
   function drawRows() {
     const iv = S.options.intervals;
@@ -353,7 +364,7 @@ const CLIENT_JS = String.raw`
       if (!r.interval) r.interval = iv[0] || '';
       drawIv();
       const count = h('input', { value: r.count, inputmode: 'numeric', class: 'num', 'aria-label': 'Number of payments', oninput: (e) => { r.count = e.target.value; drawIv(); refresh(); } });
-      const remove = h('button', { type: 'button', class: 'ghost x', title: 'Remove', onclick: () => { v.rows.splice(i, 1); render(); } }, '×');
+      const remove = h('button', { type: 'button', class: 'ghost x', title: 'Remove', onclick: () => { v.rows.splice(i, 1); drawRows(); refresh(); } }, '×');
       return h('div', { class: 'prow' },
         h('div', null, i === 1 ? h('label', null, 'Payments') : null, count),
         h('div', null, i === 1 ? h('label', null, 'Amount each ($)') : null, amount),
@@ -365,8 +376,14 @@ const CLIENT_JS = String.raw`
   let submitBtn, missingEl;
   function refresh() {
     const pl = plan();
+    if (optionHintEl) {
+      const paid = P && P.amountCents != null ? money(P.amountCents) : null;
+      optionHintEl.textContent = !paid || v.optionPicked ? '' : v.optionKey ? 'Picked from the ' + paid + ' paid. Change it if that is wrong.' : 'Enter the total and this is picked from the ' + paid + ' paid.';
+    }
+    const split = document.getElementById('split');
+    if (split) split.textContent = pl.ok ? planLabel(pl.rows) + ' = ' + money(pl.totalCents) : '';
     if (previewEl) {
-      previewEl.textContent = pl.ok ? termsText(pl, { paidAt: paidAtForText(), timeZone: S.timeZone }) : 'Fill in the amounts to see the wording.';
+      previewEl.textContent = pl.ok ? termsText(pl, { paidAt: paidAtForText(), timeZone: S.timeZone }) : 'Enter the total contract value and pick how they are paying to see the wording.';
       const typed = v.total || v.rows.some((r, i) => i > 0 && r.amount);
       checksEl.replaceChildren(
         pl.errors.length && typed ? h('div', { class: 'msg bad' }, h('ul', null, pl.errors.map((e) => h('li', null, e)))) : '',

@@ -1,6 +1,7 @@
 // Minimal GoHighLevel API v2 client (Private Integration Token) for what this app needs.
 const BASE = 'https://services.leadconnectorhq.com';
 const VERSION = '2021-07-28';
+const CAL_VERSION = '2021-04-15'; // the calendars endpoints' own API version
 
 export class GhlError extends Error {
   constructor(status, body, path) {
@@ -31,14 +32,15 @@ export function ghlClient(cfg, { fetchImpl = fetch, token = process.env[cfg.ghl.
   if (!token) throw new Error(`Missing env ${cfg.ghl.tokenEnv}`);
   const locationId = cfg.ghl.locationId;
   let usersList = null;
+  let calendarList = null;
 
-  async function call(path, { method = 'GET', body } = {}) {
+  async function call(path, { method = 'GET', body, version = VERSION } = {}) {
     for (let attempt = 0; ; attempt++) {
       const res = await fetchImpl(BASE + path, {
         method,
         headers: {
           Authorization: `Bearer ${token}`,
-          Version: VERSION,
+          Version: version,
           Accept: 'application/json',
           ...(body ? { 'Content-Type': 'application/json' } : {}),
         },
@@ -116,6 +118,12 @@ export function ghlClient(cfg, { fetchImpl = fetch, token = process.env[cfg.ghl.
     async users() {
       if (!usersList) usersList = call(`/users/?${new URLSearchParams({ locationId })}`).then((r) => (r.users || []).filter((u) => !u.deleted));
       return usersList;
+    },
+
+    // Every calendar in the location, with its group and team members (cached per request).
+    async calendars() {
+      if (!calendarList) calendarList = call(`/calendars/?${new URLSearchParams({ locationId })}`, { version: CAL_VERSION }).then((r) => r.calendars || []);
+      return calendarList;
     },
 
     // The program tag the agreement workflow branches on.

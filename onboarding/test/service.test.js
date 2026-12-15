@@ -17,8 +17,16 @@ function setup({ ghl = fakeGhl(), cfg = testConfig(), now = NOW } = {}) {
   return { deps, store, ghl, receive, setNow: (x) => { t = x; } };
 }
 
+// Closer calendars as GHL lists them: one in the closer group, one matched by name, one that isn't a closer calendar.
+const CALENDARS = [
+  { id: 'cal_a', name: 'Family Clarity Call Vince', groupId: 'g_closers', teamMembers: [{ userId: 'vince' }] },
+  { id: 'cal_b', name: 'Family Strategy Call (Kasia)', groupId: null, teamMembers: [{ userId: 'kasia' }] },
+  { id: 'cal_other', name: 'Mentor Family Welcome Call', groupId: null, teamMembers: [{ userId: 'christos' }, { userId: 'vince' }] },
+];
+const CLOSER_CFG = testConfig({ ghl: { ...testConfig().ghl, closerCalendars: { groupIds: ['g_closers'], names: ['family strategy call'] } } });
+
 const goodBody = (over = {}) => ({
-  contactId: 'c1', dealId: 'd1', closerId: 'vince', programKey: 'live', optionKey: 'preset:1', partnerFirstName: 'John', partnerLastName: 'Doe', partnerEmail: 'John@Example.com', ...over,
+  contactId: 'c1', dealId: 'd1', closerId: 'vince', programKey: 'live', optionKey: 'split:2', total: '7000', partnerFirstName: 'John', partnerLastName: 'Doe', partnerEmail: 'John@Example.com', ...over,
 });
 
 test('first payment of a program becomes an open form matched to client, deal and closer', async () => {
@@ -57,10 +65,10 @@ test('closer = owner of the last closer appointment before the payment; deal own
   await receive();
   assert.equal((await store.get('pay_1')).closer_user_id, 'vince');
 
-  // Only closer calendars count when they are configured.
-  const ghl2 = fakeGhl({ appointments: [appt('vince', '2026-12-10T15:00:00Z', 'showed', 'cal_other')] });
+  // Only closer calendars count when they are configured (read from GHL: group or name).
+  const ghl2 = fakeGhl({ appointments: [appt('vince', '2026-12-10T15:00:00Z', 'showed', 'cal_other')], calendars: CALENDARS });
   ghl2.s.deals[0].assignedTo = 'christos';
-  const two = setup({ ghl: ghl2, cfg: testConfig({ ghl: { ...testConfig().ghl, closerCalendarIds: ['cal_a'] } }) });
+  const two = setup({ ghl: ghl2, cfg: CLOSER_CFG });
   await two.receive();
   const row2 = await two.store.get('pay_1');
   assert.equal(row2.closer_user_id, null);
@@ -187,7 +195,7 @@ test('client search by GHL link, email or name', async () => {
 test('custom plan and financing write the right terms and payment type', async () => {
   const a = setup();
   await a.receive(paymentEvent({ total: { amount: '1000.00', currency: 'usd' } }));
-  await submitForm(a.deps, 'pay_1', goodBody({ optionKey: 'custom', rows: [{ amount: '1000' }, { count: 2, amount: '2000', interval: 'month' }, { count: 1, amount: '1000', interval: 'month' }] }));
+  await submitForm(a.deps, 'pay_1', goodBody({ optionKey: 'custom', total: '6000', rows: [{ amount: '1000' }, { count: 2, amount: '2000', interval: 'month' }, { count: 1, amount: '1000', interval: 'month' }] }));
   const body = a.ghl.calls.find((c) => c[2]?.pipelineStageId)[2];
   assert.equal(body.customFields.f_terms, 'Total investment of $6,000, paid as a payment plan: $1,000 paid on December 15, 2026, then 2 payments of $2,000 every month, then 1 payment of $1,000 a month later.');
   assert.equal(body.customFields.f_ptype, undefined); // 4 payments: no matching GHL option, left as is
@@ -236,4 +244,51 @@ test('no payment on file: the program starts blank so the closer picks it', asyn
   const s = await (await import('../lib/service.js')).newFormState(deps);
   assert.equal(s.programKey, null);
   assert.equal(s.payment, null);
+});
+
+test('closers come from the GHL closer calendars; the matched closer is listed even if they left', async () => {
+  const ghl = fakeGhl({ calendars: CALENDARS });
+  ghl.s.users.push({ id: 'design', name: 'Design Team' }, { id: 'riley', name: 'Riley' });
+  const { receive, deps } = setup({ ghl, cfg: CLOSER_CFG });
+  await receive();
+  const s = await formState(deps, 'pay_1');
+  assert.deepEqual(s.options.closers.map((c) => c.id), ['kasia', 'vince']);
+  // Riley closed (on a closer calendar at the time) but is no longer on one: still selectable.
+  ghl.s.appointments.push({ contactId: 'c1', assignedUserId: 'riley', startTime: '2026-12-14T15:00:00Z', appointmentStatus: 'showed', calendarId: 'cal_a' });
+  const { receive: r2, deps: d2 } = setup({ ghl, cfg: CLOSER_CFG });
+  await r2();
+  const s2 = await formState(d2, 'pay_1');
+  assert.equal(s2.closerId, 'riley');
+  assert.deepEqual(s2.options.closers.map((c) => c.id), ['kasia', 'riley', 'vince']);
+  // No closer calendars configured or found: everyone but notClosers.
+  const plain = setup();
+  await plain.receive();
+  assert.deepEqual((await formState(plain.deps, 'pay_1')).options.closers.map((c) => c.id), ['kasia', 'vince']);
+});
+
+test('the program comes from the Whop product name when no product id is configured', async () => {
+  const { receive, store } = setup();
+  await receive(paymentEvent({ product_id: 'prod_new', line_items: [{ product_id: 'prod_new', product_title: 'Mentor Family LIVE - 3 Pay' }] }));
+  const row = await store.get('pay_1');
+  assert.equal(row.status, 'open');
+  assert.equal(row.program_key, 'live');
+  const other = setup();
+  await other.receive(paymentEvent({ product_id: 'prod_kit', line_items: [{ product_id: 'prod_kit', product_title: 'Launch Kit' }] }));
+  assert.match((await other.store.get('pay_1')).reason, /Not a program product \(Launch Kit, prod_kit\)/);
+});
+
+test('a checkout-only program needs a closer call before the payment to get a form', async () => {
+  const cap = (over) => paymentEvent({ product_id: 'prod_c', line_items: [{ product_id: 'prod_c', product_title: 'Capability Series' }], ...over });
+  // Bought at checkout: no closer call, so no form, even though the deal owner is a closer.
+  const a = setup();
+  await a.receive(cap());
+  const ra = await a.store.get('pay_1');
+  assert.equal(ra.status, 'ignored');
+  assert.match(ra.reason, /Bought at checkout/);
+  // Sold on a call: listed.
+  const b = setup({ ghl: fakeGhl({ appointments: [{ contactId: 'c1', assignedUserId: 'kasia', startTime: '2026-12-14T15:00:00Z', appointmentStatus: 'showed', calendarId: 'cal_b' }] }) });
+  await b.receive(cap());
+  const rb = await b.store.get('pay_1');
+  assert.equal(rb.status, 'open');
+  assert.equal(rb.closer_user_id, 'kasia');
 });

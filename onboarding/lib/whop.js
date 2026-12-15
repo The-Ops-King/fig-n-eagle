@@ -44,7 +44,9 @@ export function normalizePayment(event) {
     eventId: event?.id || null,
     billingReason: p.billing_reason || null,
     productIds: [...productIds],
-    productTitle: p.line_items?.[0]?.product_title || p.product?.title || null,
+    productTitle: p.line_items?.[0]?.product_title || p.line_items?.[0]?.label || p.product?.title || null,
+    // Every name Whop gives the purchase (line item product titles and labels, the product title).
+    productTitles: [...new Set([...(p.line_items || []).flatMap((l) => [l.product_title, l.label]), p.product?.title].filter(Boolean))],
     amountCents: cents(p.total) ?? cents(p.usd_total) ?? cents(p.final_amount) ?? cents(p.subtotal),
     currency: (typeof p.total === 'object' ? p.total?.currency : p.currency) || null,
     email: (p.customer_email || p.user?.email || '').trim().toLowerCase() || null,
@@ -61,7 +63,13 @@ export function isFirstPayment(payment, reasons) {
   return reasons.includes(payment.billingReason);
 }
 
-// The program this payment is for, by Whop product id, or null when it isn't a high-ticket program.
+// The program this payment is for, or null when it isn't one of the programs. A product id listed
+// in config wins; otherwise the first program whose `match` words appear in a Whop product name
+// ("Mentor Family LIVE - 3 Pay" matches "mentor family live"). Case and spacing don't matter.
+const norm = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
 export function programFor(cfg, payment) {
-  return cfg.programs.find((prog) => prog.whopProductIds.some((id) => payment.productIds.includes(id))) || null;
+  const byId = cfg.programs.find((prog) => (prog.whopProductIds || []).some((id) => payment.productIds.includes(id)));
+  if (byId) return byId;
+  const titles = (payment.productTitles || [payment.productTitle]).map(norm).filter(Boolean);
+  return cfg.programs.find((prog) => (prog.match || []).some((m) => titles.some((t) => t.includes(norm(m))))) || null;
 }

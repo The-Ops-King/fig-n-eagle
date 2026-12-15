@@ -25,19 +25,22 @@ export function validate(cfg) {
   const keys = new Set();
   const products = new Set();
   for (const p of cfg.programs) {
-    need(p.key && p.name && p.tag && Array.isArray(p.whopProductIds) && Array.isArray(p.presets), `program incomplete: ${JSON.stringify(p)}`);
+    need(p.key && p.name && p.tag && Array.isArray(p.whopProductIds) && Array.isArray(p.match), `program incomplete: ${JSON.stringify(p)}`);
+    need(p.whopProductIds.length || p.match.length, `program ${p.key} needs whopProductIds or match (words in the Whop product name)`);
     need(!keys.has(p.key) && !keys.has(p.tag), `duplicate program key or tag ${p.key}`);
     keys.add(p.key);
     keys.add(p.tag);
     for (const id of p.whopProductIds) { need(!products.has(id), `Whop product ${id} is in two programs`); products.add(id); }
-    for (const preset of p.presets) need(Array.isArray(preset.rows) && preset.rows.length, `preset without rows in ${p.key}`);
   }
   need(Array.isArray(cfg.paymentTypes) && cfg.paymentTypes.length, 'paymentTypes required');
   const pay = cfg.payment || {};
-  const presetTypes = cfg.programs.flatMap((p) => p.presets.map((x) => x.paymentType));
-  for (const t of [...presetTypes, ...(pay.financing || []), pay.deposit?.paymentType, ...Object.values(pay.paymentTypeByCount || {})].filter(Boolean)) {
+  for (const t of [...(pay.financing || []), pay.deposit?.paymentType, ...Object.values(pay.paymentTypeByCount || {})].filter(Boolean)) {
     need(cfg.paymentTypes.includes(t), `payment type ${t} isn't in paymentTypes (the GHL Payment Type options)`);
   }
+  need((pay.planCounts || []).every((n) => Number.isInteger(n) && n >= 2 && n <= 24), 'payment.planCounts must be whole numbers from 2 to 24');
+  need(!pay.planInterval || (cfg.intervals || []).includes(pay.planInterval), 'payment.planInterval must be one of intervals');
+  const cc = cfg.ghl.closerCalendars;
+  need(!cc || (Array.isArray(cc.groupIds || []) && Array.isArray(cc.names || [])), 'ghl.closerCalendars takes groupIds and names arrays');
   need(Array.isArray(cfg.whop?.firstPaymentReasons) && cfg.whop.firstPaymentReasons.length, 'whop.firstPaymentReasons required');
 }
 
@@ -47,6 +50,8 @@ export function paymentSettings(cfg) {
   return {
     financing: p.financing || [],
     deposit: p.deposit ? { amountCents: toCents(p.deposit.amount), paymentType: p.deposit.paymentType ?? null } : null,
+    planCounts: p.planCounts || [],
+    planInterval: p.planInterval || 'month',
     paymentTypeByCount: p.paymentTypeByCount || {},
   };
 }
