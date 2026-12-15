@@ -13,6 +13,12 @@ async function ensureSchema() {
   for (const st of statements) await raw.query(st);
 }
 
+// Creates the tables once per cold start; every query waits for it.
+function schemaReady() {
+  ready ??= ensureSchema().catch((e) => { ready = undefined; throw e; });
+  return ready;
+}
+
 function sql() {
   if (!raw) {
     const url = process.env.DATABASE_URL || process.env.POSTGRES_URL;
@@ -20,8 +26,7 @@ function sql() {
     raw = neon(url);
   }
   return async (strings, ...values) => {
-    ready ??= ensureSchema().catch((e) => { ready = undefined; throw e; });
-    await ready;
+    await schemaReady();
     return raw(strings, ...values);
   };
 }
@@ -49,7 +54,7 @@ export function neonStore(client) {
       for (const k of Object.keys(patch)) if (!COLUMNS.has(k)) throw new Error(`Unknown column ${k}`);
       const sets = Object.keys(patch);
       if (!sets.length) return;
-      await q`SELECT 1`; // make sure the schema exists before the raw query below
+      await schemaReady();
       // Neon's tagged template can't build dynamic column lists; update one column at a time inside one call.
       const values = sets.map((k) => (k === 'submission' && patch[k] != null ? JSON.stringify(patch[k]) : patch[k]));
       const assignments = sets.map((k, i) => `${k} = $${i + 1}`).join(', ');

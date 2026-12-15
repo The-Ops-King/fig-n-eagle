@@ -166,6 +166,8 @@ test('form state prefills client, deal, closer and program', async () => {
   assert.equal(s.contact.name, 'Jane Doe');
   assert.equal(s.dealId, 'd1');
   assert.equal(s.closerId, 'vince');
+  assert.equal(s.payment.product, 'Mentor Family LIVE'); // no title from Whop: named from the product id
+  assert.equal((await formState(deps, 'pay_1')).programKey, 'live');
   assert.equal(s.programKey, 'live');
   assert.deepEqual(s.options.closers.map((c) => c.id), ['kasia', 'vince']);
   assert.equal(s.partner.firstName, null);
@@ -252,4 +254,11 @@ test('payment list shows open first payments newest first, and recent submission
   const h = await homeState(deps);
   assert.deepEqual(h.open.map((x) => x.id), ['pay_old']);
   assert.deepEqual(h.done.map((x) => x.id), ['pay_new']);
+});
+
+test('no payment on file: the program starts blank so the closer picks it', async () => {
+  const { deps } = setup();
+  const s = await (await import('../lib/service.js')).newFormState(deps);
+  assert.equal(s.programKey, null);
+  assert.equal(s.payment, null);
 });

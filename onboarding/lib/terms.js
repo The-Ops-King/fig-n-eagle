@@ -25,7 +25,7 @@ export function planLabel(rows) {
   return rows.map((r) => (r.count === 1 ? money(r.amountCents) : `${r.count} x ${money(r.amountCents)}`)).join(' + ');
 }
 
-const sumRows = (rows) => rows.reduce((s, r) => s + r.count * r.amountCents, 0);
+export const sumRows = (rows) => rows.reduce((s, r) => s + r.count * r.amountCents, 0);
 const countRows = (rows) => rows.reduce((s, r) => s + r.count, 0);
 
 // The choices in the form's one "Payment option" dropdown for a program.
@@ -39,7 +39,7 @@ export function paymentOptions(program, settings) {
     const rows = p.rows.map((r) => ({ count: Number(r.count), amountCents: toCents(r.amount), interval: r.count > 1 ? (r.interval || 'month') : '' }));
     const pif = rows.length === 1 && rows[0].count === 1;
     return { key: `preset:${i}`, kind: 'plan', pif, rows,
-      label: p.label || (pif ? `PIF ${money(rows[0].amountCents)}` : rows.map((r) => `${r.count} x ${money(r.amountCents)}`).join(' + ')),
+      label: p.label || (pif ? `PIF ${money(rows[0].amountCents)}` : planLabel(rows)),
       paymentType: p.paymentType ?? byCount[String(countRows(rows))] ?? null };
   });
   const out = presets.filter((p) => p.pif);
@@ -105,6 +105,16 @@ export function buildPlan({ option, input = {}, paidCents = null, intervals = []
   return { ok: errors.length === 0, errors, warnings, kind: option.kind, provider: option.provider || null, rows, totalCents, paymentType };
 }
 
+// "every month" for repeating rows; "a month later" / "2 weeks later" for a single payment, which
+// starts one interval after the payment before it. The form's dropdown uses the same words.
+export function intervalPhrase(count, interval) {
+  if (Number(count) > 1) return `every ${interval}`;
+  return /^\d/.test(interval) ? `${interval} later` : `a ${interval} later`;
+}
+
+// A date typed on the form ("2026-12-14") as the paid-at time. Noon UTC keeps the calendar day in US time zones.
+export const paidAtFromDate = (date) => (/^\d{4}-\d{2}-\d{2}$/.test(date || '') && Number.isFinite(Date.parse(date)) ? `${date}T12:00:00.000Z` : null);
+
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const day = (iso, timeZone) => new Intl.DateTimeFormat('en-US', { timeZone, month: 'long', day: 'numeric', year: 'numeric' }).format(new Date(iso));
 
@@ -118,11 +128,9 @@ export function termsText(plan, { paidAt = null, timeZone = 'America/New_York' }
   const parts = [];
   if (first.count > 1) parts.push(`${plural(first.count, 'payment')} of ${money(first.amountCents)} every ${first.interval}, the first paid${on || ' today'}`);
   else parts.push(`${money(first.amountCents)} paid${on || ' today'}`);
-  // A later row starts one interval after the payment before it.
-  const later = (iv) => (/^\d/.test(iv) ? `${iv} later` : `a ${iv} later`);
   for (const r of rest) {
-    parts.push(r.count > 1 ? `${plural(r.count, 'payment')} of ${money(r.amountCents)} every ${r.interval}`
-      : `1 payment of ${money(r.amountCents)}${r.interval ? ` ${later(r.interval)}` : ''}`);
+    const what = r.count > 1 ? `${plural(r.count, 'payment')} of ${money(r.amountCents)}` : `1 payment of ${money(r.amountCents)}`;
+    parts.push(r.interval ? `${what} ${intervalPhrase(r.count, r.interval)}` : what);
   }
   return `Total investment of ${total}, paid as a payment plan: ${parts.join(', then ')}.`;
 }

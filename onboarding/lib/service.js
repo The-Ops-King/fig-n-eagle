@@ -2,7 +2,7 @@
 // so tests can run it against fakes.
 import { normalizePayment, isFirstPayment, programFor } from './whop.js';
 import { fieldValue, contactIdFromUrl, contactName } from './ghl.js';
-import { paymentOptions, buildPlan, termsText, money, planLabel } from './terms.js';
+import { paymentOptions, buildPlan, termsText, money, planLabel, paidAtFromDate } from './terms.js';
 import { paymentSettings } from './config.js';
 import { randomBytes } from 'node:crypto';
 import { makeToken } from './token.js';
@@ -34,13 +34,15 @@ const APPOINTMENT_GRACE_MS = 12 * 3600e3;
 // onboarding handoff reassigns it. null when neither gives a closer.
 export async function pickCloser(deps, { contactId, deal = null, before = null } = {}) {
   const { cfg, ghl } = deps;
-  const users = await ghl.users();
+  const id = contactId || deal?.contactId;
+  const [users, appts] = await Promise.all([
+    ghl.users(),
+    id ? ghl.contactAppointments(id).catch((e) => { console.error('appointments failed', e); return []; }) : [],
+  ]);
   const isCloser = (id) => Boolean(id) && !cfg.ghl.notClosers.includes(id) && users.some((u) => u.id === id);
   const calendars = cfg.ghl.closerCalendarIds?.length ? new Set(cfg.ghl.closerCalendarIds) : null;
   const cutoff = (before ? Date.parse(before) : now(deps)) + APPOINTMENT_GRACE_MS;
-  const id = contactId || deal?.contactId;
-  if (id) {
-    const appts = await ghl.contactAppointments(id).catch((e) => { console.error('appointments failed', e); return []; });
+  {
     const last = appts
       .filter((a) => !DEAD_APPOINTMENT.has(String(a.appointmentStatus || '').toLowerCase()))
       .filter((a) => !calendars || calendars.has(a.calendarId))
@@ -66,6 +68,9 @@ const userName = (users, id) => {
   const u = users.find((x) => x.id === id);
   return u ? (u.name || [u.firstName, u.lastName].filter(Boolean).join(' ') || u.email) : null;
 };
+
+// The program a payment is for: the one recorded on the row, else by the Whop product id.
+const programOf = (cfg, row, payment) => cfg.programs.find((p) => p.key === row.program_key) || programFor(cfg, payment);
 
 // ---------------------------------------------------------------- workflow 1: payment received
 
@@ -120,7 +125,7 @@ export async function processPayment(deps, paymentId) {
         formBlocks(`${who} just paid ${paid}.\nFill in the closer form so we can send the agreement.`, url));
       notify = slackId;
     } else {
-      const text = `${who} (${payment.email || 'no email'}) paid ${paid}, but the form couldn't go to a closer: ${reason}.\nWhoever closed this: open the form, pick the client and closer, and submit.`;
+      const text = `${who} (${payment.email || 'no email'}) paid ${paid}, but the form couldn't go to a closer: ${reason}.\nWhoever closed this, open the form, check the client and closer, and submit.`;
       const channel = cfg.slack.exceptionsChannelId;
       if (channel) await slack.post(channel, text, formBlocks(text, url));
       else await slack.dm(cfg.slack.manager.slackUserId, text, formBlocks(text, url));
@@ -151,13 +156,18 @@ const contactView = (c, ghl) => c && ({
 });
 
 // The second parent as already saved on the contact (Partner First/Last Name, Email, Phone).
+const PARTNER_KEYS = ['firstName', 'lastName', 'email', 'phone'];
+const partnerField = (k) => `partner${k[0].toUpperCase()}${k.slice(1)}`; // config key in ghl.contactFields
+const snake = (k) => k.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
 function partnerOf(cfg, contact) {
   const cf = cfg.ghl.contactFields || {};
-  return {
-    firstName: fieldValue(contact, cf.partnerFirstName), lastName: fieldValue(contact, cf.partnerLastName),
-    email: fieldValue(contact, cf.partnerEmail), phone: fieldValue(contact, cf.partnerPhone),
-  };
+  return Object.fromEntries(PARTNER_KEYS.map((k) => [k, contact ? fieldValue(contact, cf[partnerField(k)]) : null]));
 }
+// The partner saved on the contact, else what checkout sent in the Whop metadata (partner_first_name / spouse_first_name ...).
+const partnerPrefill = (cfg, contact, meta = {}) => {
+  const saved = partnerOf(cfg, contact);
+  return Object.fromEntries(PARTNER_KEYS.map((k) => [k, saved[k] || meta[`partner_${snake(k)}`] || meta[`spouse_${snake(k)}`] || null]));
+};
 
 function dealView(deps, d, users) {
   const f = deps.cfg.ghl.fields;
@@ -176,15 +186,15 @@ function dealView(deps, d, users) {
 export async function homeState(deps, { days = 30 } = {}) {
   const { cfg, ghl, store } = deps;
   const since = new Date(now(deps) - days * 24 * HOUR).toISOString();
-  const rows = await store.recent(since);
-  const users = await ghl.users().catch(() => []);
+  const [rows, users] = await Promise.all([store.recent(since), ghl.users().catch(() => [])]);
   const view = (r) => {
-    const p = normalizePayment(parseRaw(r));
+    const raw = parseRaw(r);
+    const p = normalizePayment(raw);
     return {
-      id: r.id, name: p.name || r.name, email: p.email || r.email, amountCents: p.amountCents ?? r.amount_cents,
-      paidAt: p.paidAt, program: cfg.programs.find((x) => x.key === r.program_key)?.name || p.productTitle || null,
+      id: r.id, name: p.name, email: p.email, amountCents: p.amountCents, paidAt: p.paidAt,
+      program: programOf(cfg, r, p)?.name || p.productTitle || null,
       closer: userName(users, r.closer_user_id), status: r.status, submittedAt: r.submitted_at || null,
-      manual: Boolean(parseRaw(r).manual),
+      manual: Boolean(raw.manual),
     };
   };
   const byPaid = (a, b) => Date.parse(b.paidAt || 0) - Date.parse(a.paidAt || 0);
@@ -218,9 +228,12 @@ export async function formState(deps, paymentId) {
   const row = await store.get(paymentId);
   if (!row) return null;
   const payment = normalizePayment(parseRaw(row));
-  const users = await ghl.users();
-  const contact = row.contact_id ? await ghl.contact(row.contact_id) : null;
-  const deals = contact ? await ghl.salesDeals(contact.id) : [];
+  const [users, contact, deals] = await Promise.all([
+    ghl.users(),
+    row.contact_id ? ghl.contact(row.contact_id) : null,
+    row.contact_id ? ghl.salesDeals(row.contact_id) : [],
+  ]);
+  const program = programOf(cfg, row, payment);
   const deal = deals.find((d) => d.id === row.deal_id) || (deals.length === 1 ? deals[0] : null);
   const closerId = row.closer_user_id || (contact ? await pickCloser(deps, { contactId: contact.id, deal, before: payment.paidAt }) : null);
   const meta = payment.metadata || {};
@@ -229,23 +242,15 @@ export async function formState(deps, paymentId) {
     submitted: row.status === 'submitted' ? { at: row.submitted_at, ...(typeof row.submission === 'string' ? JSON.parse(row.submission) : row.submission) } : null,
     payment: {
       id: payment.id, name: payment.name, email: payment.email, phone: payment.phone,
-      amountCents: payment.amountCents, paidAt: payment.paidAt, product: payment.productTitle,
+      amountCents: payment.amountCents, paidAt: payment.paidAt,
+      product: payment.productTitle || program?.name || null, // Whop doesn't always send the title
     },
-    programKey: row.program_key || programFor(cfg, payment)?.key || null,
+    programKey: program?.key || null,
     contact: contactView(contact, ghl),
     deals: deals.map((d) => dealView(deps, d, users)),
     dealId: deal?.id || null,
     closerId,
-    // Contact's saved partner first, then anything checkout put in the payment metadata.
-    partner: (() => {
-      const saved = contact ? partnerOf(cfg, contact) : {};
-      return {
-        firstName: saved.firstName || meta.partner_first_name || meta.spouse_first_name || null,
-        lastName: saved.lastName || meta.partner_last_name || meta.spouse_last_name || null,
-        email: saved.email || meta.partner_email || meta.spouse_email || null,
-        phone: saved.phone || meta.partner_phone || meta.spouse_phone || null,
-      };
-    })(),
+    partner: partnerPrefill(cfg, contact, payment.metadata),
     options: formOptions(cfg, users),
   };
 }
@@ -275,7 +280,7 @@ export async function clientDetails(deps, contactId) {
   return {
     deals: deals.map((d) => dealView(deps, d, users)),
     closerId: await pickCloser(deps, { contactId, deal: deals[0] || null }),
-    partner: contact ? partnerOf(deps.cfg, contact) : {},
+    partner: partnerOf(deps.cfg, contact),
   };
 }
 
@@ -307,20 +312,20 @@ export async function submitForm(deps, paymentId, body) {
   const errors = [];
   const program = cfg.programs.find((p) => p.key === body.programKey);
   if (!program) errors.push('Pick the program.');
-  const users = await ghl.users();
+  const [users, deal] = await Promise.all([ghl.users(), body.dealId ? ghl.opportunity(body.dealId).catch(() => null) : null]);
   if (!body.contactId) errors.push('Pick the client.');
   if (!body.dealId) errors.push('Pick the deal.');
 
   let payment = manual ? null : normalizePayment(parseRaw(row));
   let paidAt = payment?.paidAt || null;
   if (manual) {
-    const d = String(body.paidDate || '');
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !Number.isFinite(Date.parse(d))) errors.push('Enter the date the payment was collected.');
-    else paidAt = new Date(`${d}T12:00:00Z`).toISOString(); // noon UTC keeps the calendar day in US time zones
+    paidAt = paidAtFromDate(body.paidDate);
+    if (!paidAt) errors.push('Enter the date the payment was collected.');
   }
 
   const trim = (x) => String(x || '').trim();
-  const partner = { firstName: trim(body.partnerFirstName), lastName: trim(body.partnerLastName), email: trim(body.partnerEmail).toLowerCase(), phone: trim(body.partnerPhone) };
+  const partner = Object.fromEntries(PARTNER_KEYS.map((k) => [k, trim(body[partnerField(k)])]));
+  partner.email = partner.email.toLowerCase();
   // The second parent is optional; whatever is entered must be usable.
   if (partner.email && !EMAIL.test(partner.email)) errors.push("The second parent's email doesn't look right.");
   const hasPartner = Object.values(partner).some(Boolean);
@@ -331,9 +336,7 @@ export async function submitForm(deps, paymentId, body) {
     intervals: cfg.intervals || [], paymentTypeByCount: settings.paymentTypeByCount });
   if (program) errors.push(...plan.errors);
 
-  let deal = null;
   if (body.dealId) {
-    deal = await ghl.opportunity(body.dealId).catch(() => null);
     if (!deal || deal.contactId !== body.contactId || deal.pipelineId !== cfg.ghl.salesPipelineId) errors.push("That deal isn't this client's deal in the Catalyst Pipeline.");
   }
   const closer = users.find((u) => u.id === body.closerId);
@@ -361,7 +364,6 @@ export async function submitForm(deps, paymentId, body) {
 
   const terms = termsText(plan, { paidAt, timeZone: cfg.timezone });
   const dollars = (c) => Math.round(c) / 100;
-  const collected = manual ? plan.rows[0].amountCents : payment.amountCents;
   const customFields = {};
   const put = (key, value) => { if (f[key] && value != null) customFields[f[key]] = value; };
   put('program', program.name);
@@ -369,7 +371,7 @@ export async function submitForm(deps, paymentId, body) {
   put('paymentTerms', terms);
   put('paymentPlan', JSON.stringify({ kind: plan.kind, provider: plan.provider, rows: plan.rows }));
   put('totalInvestment', dollars(plan.totalCents));
-  if (f.cashCollected && fieldValue(deal, f.cashCollected) == null && collected) put('cashCollected', dollars(collected));
+  if (f.cashCollected && fieldValue(deal, f.cashCollected) == null && payment.amountCents) put('cashCollected', dollars(payment.amountCents));
 
   await ghl.updateOpportunity(deal.id, {
     pipelineId: cfg.ghl.salesPipelineId,
@@ -382,9 +384,7 @@ export async function submitForm(deps, paymentId, body) {
   if (hasPartner) {
     const cf = cfg.ghl.contactFields || {};
     const contactFields = {};
-    const putC = (key, value) => { if (cf[key] && value) contactFields[cf[key]] = value; };
-    putC('partnerFirstName', partner.firstName); putC('partnerLastName', partner.lastName);
-    putC('partnerEmail', partner.email); putC('partnerPhone', partner.phone);
+    for (const k of PARTNER_KEYS) { const id = cf[partnerField(k)]; if (id && partner[k]) contactFields[id] = partner[k]; }
     await ghl.updateContact(body.contactId, { customFields: contactFields });
   }
 
@@ -394,7 +394,7 @@ export async function submitForm(deps, paymentId, body) {
     `Program: ${program.name}. Payment option: ${option.label}${plan.paymentType ? ` (${plan.paymentType})` : ''}. Plan: ${planLabel(plan.rows)}.`,
     terms,
     !hasPartner ? 'No second parent entered.' : `Second parent: ${[partner.firstName, partner.lastName].filter(Boolean).join(' ')}, ${partner.email}${partner.phone ? `, ${partner.phone}` : ''}.`,
-    `Closer: ${closerName}. ${manual ? 'No payment on file; entered by the closer.' : `Whop payment ${payment.id}.`}`,
+    `Closer: ${closerName}. ${manual ? 'No payment on file. Entered by the closer.' : `Whop payment ${payment.id}.`}`,
   ].join('\n');
   await ghl.addNote(body.contactId, note).catch((e) => console.error('note failed', e));
 

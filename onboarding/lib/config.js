@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { toCents } from './terms.js';
 
 const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'config');
 const cache = new Map();
@@ -28,14 +29,12 @@ export function validate(cfg) {
     need(!keys.has(p.key), `duplicate program key ${p.key}`);
     keys.add(p.key);
     for (const id of p.whopProductIds) { need(!products.has(id), `Whop product ${id} is in two programs`); products.add(id); }
-    for (const preset of p.presets) {
-      need(Array.isArray(preset.rows) && preset.rows.length, `preset without rows in ${p.key}`);
-      need(preset.paymentType == null || cfg.paymentTypes?.includes(preset.paymentType), `preset payment type ${preset.paymentType} isn't in paymentTypes`);
-    }
+    for (const preset of p.presets) need(Array.isArray(preset.rows) && preset.rows.length, `preset without rows in ${p.key}`);
   }
   need(Array.isArray(cfg.paymentTypes) && cfg.paymentTypes.length, 'paymentTypes required');
   const pay = cfg.payment || {};
-  for (const t of [...(pay.financing || []), pay.deposit?.paymentType, ...Object.values(pay.paymentTypeByCount || {})].filter(Boolean)) {
+  const presetTypes = cfg.programs.flatMap((p) => p.presets.map((x) => x.paymentType));
+  for (const t of [...presetTypes, ...(pay.financing || []), pay.deposit?.paymentType, ...Object.values(pay.paymentTypeByCount || {})].filter(Boolean)) {
     need(cfg.paymentTypes.includes(t), `payment type ${t} isn't in paymentTypes (the GHL Payment Type options)`);
   }
   need(Array.isArray(cfg.whop?.firstPaymentReasons) && cfg.whop.firstPaymentReasons.length, 'whop.firstPaymentReasons required');
@@ -49,7 +48,7 @@ export function paymentSettings(cfg) {
   const p = cfg.payment || {};
   return {
     financing: p.financing || [],
-    deposit: p.deposit ? { amountCents: Math.round(p.deposit.amount * 100), paymentType: p.deposit.paymentType ?? null } : null,
+    deposit: p.deposit ? { amountCents: toCents(p.deposit.amount), paymentType: p.deposit.paymentType ?? null } : null,
     paymentTypeByCount: p.paymentTypeByCount || {},
   };
 }

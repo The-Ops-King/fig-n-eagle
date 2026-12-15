@@ -4,6 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { money } from './terms.js';
 
 const TERMS_JS = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'terms.js'), 'utf8')
   .replace(/^export /gm, '');
@@ -62,10 +63,7 @@ button { font:inherit; font-weight:700; border-radius:var(--radius); padding:10p
 .msg.warn { background:var(--warn-soft); color:var(--warn); }
 .msg ul { margin:0; padding-left:18px; }
 .hint { font-size:13px; color:var(--subtle); margin:6px 0 0; }
-.check { display:flex; gap:8px; align-items:center; font-size:14px; color:var(--text); }
-.check input { width:auto; }
 .actions { display:flex; gap:12px; align-items:center; }
-.hidden { display:none; }
 .back { display:inline-block; margin:-8px 0 16px; font-size:14px; }
 .pay { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px 16px; align-items:center; text-decoration:none; color:var(--text); background:var(--surface); border:1px solid var(--hairline); border-radius:var(--radius-sm); padding:12px 16px; margin-bottom:8px; }
 .pay:hover { border-color:var(--accent); }
@@ -99,7 +97,6 @@ export function renderMessage(title, text) {
 }
 
 const fmt = (iso, timeZone) => (iso ? new Intl.DateTimeFormat('en-US', { timeZone, month: 'short', day: 'numeric' }).format(new Date(iso)) : '');
-const usd = (c) => (c == null ? '' : '$' + (c / 100).toLocaleString('en-US', { maximumFractionDigits: 2 }));
 
 // First page: which payment is this form for?
 export function renderHome({ open, done }, { token, timeZone }) {
@@ -107,7 +104,7 @@ export function renderHome({ open, done }, { token, timeZone }) {
   const item = (x, isDone) => `<a class="pay${isDone ? ' done' : ''}" href="${esc(link(x.id))}">
   <div><strong>${esc(x.name || x.email || 'Unknown buyer')}</strong>${x.status === 'error' ? '<span class="tag">needs a look</span>' : ''}
   <br><small>${esc([x.program, x.email, isDone ? `submitted ${fmt(x.submittedAt, timeZone)}` : (x.closer ? `closer ${x.closer}` : 'no closer matched')].filter(Boolean).join(' · '))}</small></div>
-  <div class="amt">${esc(usd(x.amountCents))}<br><small>${esc(x.manual ? 'no payment on file' : `paid ${fmt(x.paidAt, timeZone)}`)}</small></div></a>`;
+  <div class="amt">${esc(x.amountCents == null ? '' : money(x.amountCents))}<br><small>${esc(x.manual ? 'no payment on file' : `paid ${fmt(x.paidAt, timeZone)}`)}</small></div></a>`;
   const body = `
 <p class="lede" style="margin:-12px 0 24px">Select one of these recent payments, or add one yourself.</p>
 <div class="card"><h2>Recent payments</h2>
@@ -164,15 +161,18 @@ const CLIENT_JS = String.raw`
   const P = S.payment; // null when there is no payment on file
   const todayISO = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
   const firstDeal = S.deals.find((d) => d.id === S.dealId);
-  const pre = (firstDeal && firstDeal.prefill) || {};
+  const pre0 = (firstDeal && firstDeal.prefill) || {};
+  const pre = () => (deal() && deal().prefill) || pre0;
   const v = {
     contact: S.contact, deals: S.deals, dealId: S.dealId, closerId: S.closerId,
-    programKey: pre.programKey || S.programKey || '', optionKey: '', total: '', rows: [],
+    programKey: pre0.programKey || S.programKey || '', optionKey: '', total: '', rows: [],
     paidDate: todayISO(),
-    partnerFirstName: S.partner.firstName || '', partnerLastName: S.partner.lastName || '',
-    partnerEmail: S.partner.email || '', partnerPhone: S.partner.phone || '',
     results: null, searching: false, errors: [], sending: false, done: null,
   };
+  // Second-parent inputs, named as the server expects them (partnerFirstName ...).
+  const PARTNER = ['partnerFirstName', 'partnerLastName', 'partnerEmail', 'partnerPhone'];
+  const setPartner = (p) => PARTNER.forEach((k) => { v[k] = (p || {})[k[7].toLowerCase() + k.slice(8)] || ''; });
+  setPartner(S.partner);
   const program = () => S.options.programs.find((p) => p.key === v.programKey);
   const options = () => paymentOptions(program(), S.options.payment);
   const option = () => options().find((o) => o.key === v.optionKey);
@@ -192,7 +192,7 @@ const CLIENT_JS = String.raw`
     v.optionKey = key;
     const o = option();
     if (!o) { v.rows = []; return quiet || render(); }
-    if (o.kind === 'full' || o.kind === 'financing') v.total = v.total || (pre.total ? String(pre.total) : paidCents ? dollars(paidCents) : '');
+    if (o.kind === 'full' || o.kind === 'financing') v.total = v.total || (pre().total ? String(pre().total) : paidCents ? dollars(paidCents) : '');
     if (o.kind === 'custom') {
       const first = o.deposit || paidCents || null;
       v.rows = [{ count: 1, amount: first ? dollars(first) : '', interval: '' }, { count: 1, amount: '', interval: 'month' }];
@@ -205,12 +205,12 @@ const CLIENT_JS = String.raw`
     v.rows = customRowsFrom(o.rows).map((r) => ({ count: r.count, amount: dollars(r.amountCents), interval: r.interval }));
     render();
   }
-  if (v.programKey) guessOption(pre.paymentType);
+  if (v.programKey) guessOption(pre0.paymentType);
 
   function plan() {
     return buildPlan({ option: option(), input: { total: v.total, rows: v.rows }, paidCents, intervals: S.options.intervals, paymentTypeByCount: S.options.payment.paymentTypeByCount });
   }
-  const paidAtForText = () => (P ? P.paidAt : v.paidDate ? v.paidDate + 'T12:00:00Z' : null);
+  const paidAtForText = () => (P ? P.paidAt : paidAtFromDate(v.paidDate));
 
   async function pickContact(c) {
     v.contact = c; v.results = null; v.deals = []; v.dealId = null; render();
@@ -219,8 +219,7 @@ const CLIENT_JS = String.raw`
       v.deals = deals;
       if (closerId) v.closerId = closerId;
       // A different client means a different family: show their saved partner, not the previous one.
-      v.partnerFirstName = partner.firstName || ''; v.partnerLastName = partner.lastName || '';
-      v.partnerEmail = partner.email || ''; v.partnerPhone = partner.phone || '';
+      setPartner(partner);
       if (deals.length === 1) chooseDeal(deals[0]); else render();
     } catch (e) { v.errors = [e.message]; render(); }
   }
@@ -244,7 +243,7 @@ const CLIENT_JS = String.raw`
       const res = await api('/api/form/submit?p=' + encodeURIComponent(S.paymentId), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
         contactId: v.contact && v.contact.id, dealId: v.dealId, closerId: v.closerId, programKey: v.programKey,
         optionKey: v.optionKey, total: v.total, rows: v.rows, paidDate: P ? undefined : v.paidDate,
-        partnerFirstName: v.partnerFirstName, partnerLastName: v.partnerLastName, partnerEmail: v.partnerEmail, partnerPhone: v.partnerPhone,
+        ...Object.fromEntries(PARTNER.map((k) => [k, v[k]])),
       }) });
       v.done = res;
     } catch (e) { v.errors = e.errors || [e.message]; }
@@ -262,7 +261,7 @@ const CLIENT_JS = String.raw`
     if (!P) {
       return h('div', { class: 'card' },
         h('p', { class: 'eyebrow' }, 'Payment'),
-        h('p', { style: 'margin:0 0 16px' }, 'No payment on file for this form. The first payment in the plan below is what you collected.'),
+        h('p', { style: 'margin:0 0 16px' }, "There's no payment on file. Enter what you collected as the first payment below."),
         h('div', { class: 'grid' }, field('Date collected', text('paidDate', { type: 'date', max: todayISO() }))));
     }
     return h('div', { class: 'card' },
@@ -281,7 +280,7 @@ const CLIENT_JS = String.raw`
       : h('div', { class: 'msg warn' }, P ? "We couldn't match this payment to a GHL contact. Find the client below." : 'Find the client below.');
     let dealsEl = null;
     if (c) {
-      if (!v.deals.length) dealsEl = h('div', { class: 'msg bad' }, 'This client has no open or won deal in the Catalyst Pipeline. Create or fix the deal in GHL, then search for the client again.');
+      if (!v.deals.length) dealsEl = h('div', { class: 'msg bad' }, "This client doesn't have an open or won deal in the Catalyst Pipeline. Fix the deal in GHL, then search for the client again.");
       else if (v.deals.length > 1) dealsEl = field('Which deal is this sale?', h('div', null, v.deals.map((d) =>
         h('button', { type: 'button', class: 'option' + (d.id === v.dealId ? ' picked' : ''), onclick: () => chooseDeal(d) },
           d.name, h('small', null, [d.status, d.owner ? 'owner ' + d.owner : null, d.value != null ? money(Math.round(d.value * 100)) : null].filter(Boolean).join(' · '))))));
@@ -315,7 +314,6 @@ const CLIENT_JS = String.raw`
   }
 
   let previewEl, checksEl, rowsEl;
-  const ivLabel = (count, iv) => (Number(count) > 1 ? 'every ' + iv : (/^\d/.test(iv) ? iv : 'a ' + iv) + ' later');
   function planCard() {
     const o = option();
     rowsEl = h('div');
@@ -324,7 +322,7 @@ const CLIENT_JS = String.raw`
     let body = null;
     if (o && o.kind === 'plan') {
       body = h('div', { class: 'field' },
-        h('div', { class: 'summary num' }, planLabel(o.rows) + ' = ' + money(o.rows.reduce((s2, r) => s2 + r.count * r.amountCents, 0))),
+        h('div', { class: 'summary num' }, planLabel(o.rows) + ' = ' + money(sumRows(o.rows))),
         h('button', { type: 'button', class: 'link', style: 'margin-top:6px', onclick: editAsCustom }, 'Change amounts or dates'));
     } else if (o && (o.kind === 'full' || o.kind === 'financing')) {
       body = h('div', { class: 'grid' }, field('Total investment ($) *', text('total', { inputmode: 'decimal', class: 'num', placeholder: 'e.g. 7000' })));
@@ -335,7 +333,7 @@ const CLIENT_JS = String.raw`
     const card = h('div', { class: 'card' },
       h('h2', null, 'Program and payment'),
       h('div', { class: 'grid' },
-        field('Program *', select(v.programKey, [['', 'Pick the program']].concat(S.options.programs.map((p) => [p.key, p.name])), (x) => { v.programKey = x; v.optionKey = ''; v.rows = []; if (x) guessOption(pre.paymentType); render(); })),
+        field('Program *', select(v.programKey, [['', 'Pick the program']].concat(S.options.programs.map((p) => [p.key, p.name])), (x) => { v.programKey = x; v.optionKey = ''; v.rows = []; if (x) guessOption(pre().paymentType); render(); })),
         field('Payment option *', select(v.optionKey, [['', v.programKey ? 'Pick how they are paying' : 'Pick the program first']].concat(options().map((x) => [x.key, x.label])), (x) => setOption(x), { disabled: !v.programKey }))),
       body,
       o ? h('div', { style: 'margin-top:20px' }, h('label', null, 'What the agreement will say'), previewEl, checksEl) : null);
@@ -352,7 +350,7 @@ const CLIENT_JS = String.raw`
           h('div', null, amount), h('div', { class: 'iv' }), h('span'));
       }
       const ivWrap = h('div', { class: 'iv' });
-      const drawIv = () => ivWrap.replaceChildren(select(r.interval || iv[0], iv.map((x) => [x, ivLabel(r.count, x)]), (x) => { r.interval = x; refresh(); }));
+      const drawIv = () => ivWrap.replaceChildren(select(r.interval || iv[0], iv.map((x) => [x, intervalPhrase(r.count, x)]), (x) => { r.interval = x; refresh(); }));
       if (!r.interval) r.interval = iv[0] || '';
       drawIv();
       const count = h('input', { value: r.count, inputmode: 'numeric', class: 'num', 'aria-label': 'Number of payments', oninput: (e) => { r.count = e.target.value; drawIv(); refresh(); } });
