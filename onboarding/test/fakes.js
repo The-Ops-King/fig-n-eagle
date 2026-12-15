@@ -1,22 +1,20 @@
-// In-memory stand-ins for GHL, Slack and the database.
+// In-memory stand-ins for GHL and the database.
 import { validate } from '../lib/config.js';
 
 export function testConfig(over = {}) {
   const cfg = {
     client: 'test', displayName: 'Test', timezone: 'America/New_York',
-    businessHours: { days: [1, 2, 3, 4, 5], start: 9, end: 18 }, nudge: { afterWorkingHours: 3 },
     ghl: {
       locationId: 'loc', tokenEnv: 'X', appBaseUrl: 'https://app.gohighlevel.com', salesPipelineId: 'sales',
       stages: { wonPendingContract: 'wpc', won: 'won' }, notClosers: ['christos'],
-      fields: { paymentType: 'f_ptype', cashCollected: 'f_cash', program: 'f_prog', paymentTerms: 'f_terms',
-        paymentPlan: 'f_plan', totalInvestment: 'f_total', formLink: 'f_link' },
+      fields: { paymentType: 'f_ptype', cashCollected: 'f_cash', paymentTerms: 'f_terms' },
       contactFields: { partnerFirstName: 'p_first', partnerLastName: 'p_last', partnerEmail: 'p_email', partnerPhone: 'p_phone' },
     },
     whop: { webhookSecretEnv: 'W', firstPaymentReasons: ['subscription_create', 'one_time'] },
-    programs: [{ key: 'live', name: 'Mentor Family LIVE', whopProductIds: ['prod_live'], presets: [{ rows: [{ count: 1, amount: 7000 }] }, { rows: [{ count: 2, amount: 3500, interval: 'month' }] }] }],
+    programs: [{ key: 'live', name: 'Mentor Family LIVE', tag: 'program-live', whopProductIds: ['prod_live'], presets: [{ rows: [{ count: 1, amount: 7000 }] }, { rows: [{ count: 2, amount: 3500, interval: 'month' }] }] },
+      { key: 'cap', name: 'Capability Series', tag: 'program-capability', whopProductIds: ['prod_cap'], presets: [] }],
     paymentTypes: ['PIF', '2- Pay', '3-Pay', 'Klarna', '$997 Deposit'], intervals: ['week', '2 weeks', 'month'],
     payment: { financing: ['Klarna'], deposit: { amount: 997, paymentType: '$997 Deposit' }, paymentTypeByCount: { 1: 'PIF', 2: '2- Pay', 3: '3-Pay' } },
-    slack: { exceptionsChannelId: 'C_EXC', manager: { name: 'David', slackUserId: 'U_DAVID' }, slackUserIds: {} },
     ...over,
   };
   validate(cfg);
@@ -51,18 +49,10 @@ export function fakeGhl(seed = {}) {
       return {};
     },
     async updateContact(id, body) { calls.push(['updateContact', id, body]); },
+    async addTags(id, tags) { calls.push(['addTags', id, tags]); },
+    async removeTags(id, tags) { calls.push(['removeTags', id, tags]); },
     async addNote(contactId, body) { calls.push(['addNote', contactId, body]); },
     contactUrl: (id) => `https://app/contacts/detail/${id}`,
-  };
-}
-
-export function fakeSlack(emails = { 'vince@fe.com': 'U_VINCE' }) {
-  const sent = [];
-  return {
-    sent,
-    async dm(user, text, blocks) { sent.push({ to: user, text, blocks }); },
-    async post(channel, text, blocks) { sent.push({ to: channel, text, blocks }); },
-    async userIdByEmail(email) { return emails[email] || null; },
   };
 }
 
@@ -77,9 +67,8 @@ export function memoryStore() {
     },
     async get(id) { return rows.get(id) ? { ...rows.get(id) } : null; },
     async update(id, patch) { Object.assign(rows.get(id), patch); },
-    async formForDeal(dealId, exceptId) { return [...rows.values()].find((r) => r.deal_id === dealId && r.id !== exceptId && ['sent', 'submitted'].includes(r.status)) || null; },
-    async recent(since) { return [...rows.values()].filter((r) => ['received', 'error', 'sent', 'submitted'].includes(r.status) && (r.paid_at || r.received_at) >= since); },
-    async openForms() { return [...rows.values()].filter((r) => r.status === 'sent'); },
+    async formForDeal(dealId, exceptId) { return [...rows.values()].find((r) => r.deal_id === dealId && r.id !== exceptId && ['open', 'submitted'].includes(r.status)) || null; },
+    async recent(since) { return [...rows.values()].filter((r) => ['received', 'error', 'open', 'submitted'].includes(r.status) && (r.paid_at || r.received_at) >= since); },
     async retryable(max) { return [...rows.values()].filter((r) => ['received', 'error'].includes(r.status) && r.attempts < max); },
   };
 }

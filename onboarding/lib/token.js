@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
 // A form link names one payment and expires. Only someone holding the link can open the form
-// or use its search: the link goes only to the closer's Slack DM or the team's channel.
+// or use its search. The team link is shared only with the sales team.
 const DAY = 86_400_000;
 
 const sign = (body, secret) => createHmac('sha256', secret).update(body).digest('base64url');

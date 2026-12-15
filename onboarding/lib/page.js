@@ -165,7 +165,7 @@ const CLIENT_JS = String.raw`
   const pre = () => (deal() && deal().prefill) || pre0;
   const v = {
     contact: S.contact, deals: S.deals, dealId: S.dealId, closerId: S.closerId,
-    programKey: pre0.programKey || S.programKey || '', optionKey: '', total: '', rows: [],
+    programKey: S.programKey || '', optionKey: '', total: '', rows: [],
     paidDate: todayISO(),
     results: null, searching: false, errors: [], sending: false, done: null,
   };
@@ -226,7 +226,6 @@ const CLIENT_JS = String.raw`
   function chooseDeal(d) {
     v.dealId = d.id;
     const p = d.prefill || {};
-    if (p.programKey && p.programKey !== v.programKey) { v.programKey = p.programKey; v.optionKey = ''; }
     if (p.total && !v.total) v.total = String(p.total);
     if (!v.optionKey && v.programKey) guessOption(p.paymentType);
     render();

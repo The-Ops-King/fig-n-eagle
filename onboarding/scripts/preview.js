@@ -1,4 +1,4 @@
-// Local preview of the closer form with fake GHL/Slack data. Nothing leaves this machine.
+// Local preview of the closer form with fake GHL data. Nothing leaves this machine.
 //   node scripts/preview.js   then open the URL it prints.
 import { createServer } from 'node:http';
 import { formState, homeState, newFormState, searchClients, clientDetails, submitForm, teamToken, FormError } from '../lib/service.js';
@@ -6,7 +6,7 @@ import { renderForm, renderHome } from '../lib/page.js';
 import { demoDeps } from './demo-data.js';
 
 const PORT = Number(process.env.PORT || 4321);
-const deps = await demoDeps({ baseUrl: `http://localhost:${PORT}` });
+const deps = await demoDeps();
 const cfg = deps.cfg;
 const token = teamToken(deps);
 

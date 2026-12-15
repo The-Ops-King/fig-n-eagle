@@ -1,13 +1,11 @@
-// Orchestration. Every function takes `deps` = { cfg, ghl, slack, store, baseUrl, now, secret }
+// Orchestration. Every function takes `deps` = { cfg, ghl, store, now, secret }
 // so tests can run it against fakes.
 import { normalizePayment, isFirstPayment, programFor } from './whop.js';
 import { fieldValue, contactIdFromUrl, contactName } from './ghl.js';
-import { paymentOptions, buildPlan, termsText, money, planLabel, paidAtFromDate } from './terms.js';
+import { paymentOptions, buildPlan, termsText, planLabel, paidAtFromDate } from './terms.js';
 import { paymentSettings } from './config.js';
 import { randomBytes } from 'node:crypto';
 import { makeToken } from './token.js';
-import { formBlocks } from './slack.js';
-import { workingMsBetween, endOfNextBusinessDay, formatDateTime } from './time.js';
 
 export const MAX_ATTEMPTS = 5;
 const HOUR = 3_600_000;
@@ -18,8 +16,6 @@ const parseRaw = (row) => (typeof row.raw === 'string' ? JSON.parse(row.raw) : r
 // One signed team link opens the payment list; ?p= opens one payment's form (p=new: no payment on file).
 export const TEAM = 'team';
 export const teamToken = (deps) => makeToken(TEAM, { secret: deps.secret, now: now(deps), days: 365 });
-export const homeUrl = (deps) => `${deps.baseUrl}/api/form?t=${encodeURIComponent(teamToken(deps))}`;
-export const formUrl = (deps, paymentId) => `${homeUrl(deps)}&p=${encodeURIComponent(paymentId)}`;
 
 // ---------------------------------------------------------------- people
 
@@ -55,15 +51,6 @@ export async function pickCloser(deps, { contactId, deal = null, before = null }
   return isCloser(deal?.assignedTo) ? deal.assignedTo : null;
 }
 
-// Slack user id for a GHL user: config override first, then the same email in Slack.
-export async function slackIdFor(deps, ghlUserId) {
-  const { cfg, ghl, slack } = deps;
-  if (!ghlUserId) return null;
-  if (cfg.slack.slackUserIds?.[ghlUserId]) return cfg.slack.slackUserIds[ghlUserId];
-  const u = (await ghl.users()).find((x) => x.id === ghlUserId);
-  return u?.email ? slack.userIdByEmail(u.email) : null;
-}
-
 const userName = (users, id) => {
   const u = users.find((x) => x.id === id);
   return u ? (u.name || [u.firstName, u.lastName].filter(Boolean).join(' ') || u.email) : null;
@@ -74,9 +61,11 @@ const programOf = (cfg, row, payment) => cfg.programs.find((p) => p.key === row.
 
 // ---------------------------------------------------------------- workflow 1: payment received
 
-// Handles one stored payment. Safe to call again: it only acts on rows still 'received' or 'error'.
+// Handles one stored payment: a first payment on a high-ticket program becomes an open form in the
+// payment list, matched to the client, deal and closer where possible. Nobody is messaged; closers
+// open the list from the team link. Safe to call again: it only acts on rows still 'received' or 'error'.
 export async function processPayment(deps, paymentId) {
-  const { cfg, ghl, slack, store } = deps;
+  const { cfg, ghl, store } = deps;
   const row = await store.get(paymentId);
   if (!row || !['received', 'error'].includes(row.status)) return { skipped: true };
   const attempts = (row.attempts || 0) + 1;
@@ -113,38 +102,16 @@ export async function processPayment(deps, paymentId) {
 
     const closerId = contact ? await pickCloser(deps, { contactId: contact.id, deal, before: payment.paidAt }) : null;
     if (contact && !closerId) reason = 'No closer found (no closer appointment, and the deal owner is not a closer)';
-    const slackId = closerId ? await slackIdFor(deps, closerId) : null;
-    if (closerId && !slackId) reason = 'The closer has no Slack account with their GHL email';
 
-    const url = formUrl(deps, paymentId);
-    const who = `*${payment.name || payment.email || 'A buyer'}*`;
-    const paid = `${money(payment.amountCents || 0)} for ${program.name}`;
-    let notify = null;
-    if (slackId && !reason) {
-      await slack.dm(slackId, `${who} just paid ${paid}. Fill in the closer form so we can send the agreement.`,
-        formBlocks(`${who} just paid ${paid}.\nFill in the closer form so we can send the agreement.`, url));
-      notify = slackId;
-    } else {
-      const text = `${who} (${payment.email || 'no email'}) paid ${paid}, but the form couldn't go to a closer: ${reason}.\nWhoever closed this, open the form, check the client and closer, and submit.`;
-      const channel = cfg.slack.exceptionsChannelId;
-      if (channel) await slack.post(channel, text, formBlocks(text, url));
-      else await slack.dm(cfg.slack.manager.slackUserId, text, formBlocks(text, url));
-    }
     await store.update(paymentId, {
-      status: 'sent', error: null, reason, program_key: program.key,
-      contact_id: contact?.id || null, deal_id: deal?.id || null, closer_user_id: closerId, notify_slack_id: notify,
-      form_sent_at: new Date(now(deps)).toISOString(),
+      status: 'open', error: null, reason, program_key: program.key,
+      contact_id: contact?.id || null, deal_id: deal?.id || null, closer_user_id: closerId,
     });
-    if (deal && cfg.ghl.fields.formLink) {
-      await ghl.updateOpportunity(deal.id, { customFields: { [cfg.ghl.fields.formLink]: url } }).catch((e) => console.error('form link write failed', e));
-    }
-    return { sent: true, notify, reason };
+    return { open: true, reason };
   } catch (e) {
+    // Stays in the list as "needs a look"; the hourly cron retries it up to MAX_ATTEMPTS times.
     console.error('processPayment failed', paymentId, e);
     await store.update(paymentId, { status: 'error', error: String(e.message || e).slice(0, 1000) });
-    if (attempts >= MAX_ATTEMPTS) {
-      await slack.dm(cfg.slack.manager.slackUserId, `Onboarding: payment ${paymentId} failed ${attempts} times and needs a look: ${e.message}`).catch(() => {});
-    }
     return { error: e.message };
   }
 }
@@ -175,7 +142,6 @@ function dealView(deps, d, users) {
     id: d.id, name: d.name, status: d.status, value: d.monetaryValue ?? null,
     owner: userName(users, d.assignedTo),
     prefill: {
-      programKey: deps.cfg.programs.find((p) => p.name === fieldValue(d, f.program))?.key || null,
       paymentType: fieldValue(d, f.paymentType),
       total: Number(d.monetaryValue) > 0 ? Number(d.monetaryValue) : null,
     },
@@ -199,7 +165,7 @@ export async function homeState(deps, { days = 30 } = {}) {
   };
   const byPaid = (a, b) => Date.parse(b.paidAt || 0) - Date.parse(a.paidAt || 0);
   return {
-    open: rows.filter((r) => ['received', 'error', 'sent'].includes(r.status)).map(view).sort(byPaid),
+    open: rows.filter((r) => ['received', 'error', 'open'].includes(r.status)).map(view).sort(byPaid),
     done: rows.filter((r) => r.status === 'submitted').map(view).sort((a, b) => Date.parse(b.submittedAt) - Date.parse(a.submittedAt)).slice(0, 10),
   };
 }
@@ -304,10 +270,9 @@ export async function submitForm(deps, paymentId, body) {
   if (!manual) {
     if (!row) throw new FormError(['This form no longer exists.'], 404);
     if (row.status === 'submitted') throw new FormError(['This form was already submitted.'], 409);
-    if (!['sent', 'error', 'received'].includes(row.status)) throw new FormError([`This payment doesn't need a form (${row.reason || row.status}).`], 409);
+    if (!['open', 'error', 'received'].includes(row.status)) throw new FormError([`This payment doesn't need a form (${row.reason || row.status}).`], 409);
   }
-  const missing = ['paymentTerms', 'program'].filter((k) => !f[k]);
-  if (missing.length) throw new FormError([`The app isn't fully set up yet (deal field ids missing: ${missing.join(', ')}).`], 500);
+  if (!f.paymentTerms) throw new FormError(["The app isn't fully set up yet (the Payment Terms deal field id is missing)."], 500);
 
   const errors = [];
   const program = cfg.programs.find((p) => p.key === body.programKey);
@@ -366,12 +331,15 @@ export async function submitForm(deps, paymentId, body) {
   const dollars = (c) => Math.round(c) / 100;
   const customFields = {};
   const put = (key, value) => { if (f[key] && value != null) customFields[f[key]] = value; };
-  put('program', program.name);
   put('paymentType', plan.paymentType);
   put('paymentTerms', terms);
-  put('paymentPlan', JSON.stringify({ kind: plan.kind, provider: plan.provider, rows: plan.rows }));
-  put('totalInvestment', dollars(plan.totalCents));
   if (f.cashCollected && fieldValue(deal, f.cashCollected) == null && payment.amountCents) put('cashCollected', dollars(payment.amountCents));
+
+  // The agreement workflow starts on the stage change and picks the agreement by the program tag,
+  // so the tag goes on first. Other programs' tags come off so the client never carries two.
+  const otherTags = cfg.programs.filter((p) => p.key !== program.key).map((p) => p.tag);
+  if (otherTags.length) await ghl.removeTags(body.contactId, otherTags);
+  await ghl.addTags(body.contactId, [program.tag]);
 
   await ghl.updateOpportunity(deal.id, {
     pipelineId: cfg.ghl.salesPipelineId,
@@ -410,35 +378,14 @@ export async function submitForm(deps, paymentId, body) {
   return { ok: true, paymentId, terms, warnings: plan.warnings };
 }
 
-// ---------------------------------------------------------------- workflow 5: retries and nudges
+// ---------------------------------------------------------------- workflow 5: retries
 
+// Hourly: payments whose handling failed (GHL down, timeouts) are tried again.
 export async function runCron(deps) {
-  const { cfg, slack, store } = deps;
-  const t = now(deps);
-  const out = { retried: 0, nudged: 0, escalated: 0 };
-  for (const row of await store.retryable(MAX_ATTEMPTS)) {
+  let retried = 0;
+  for (const row of await deps.store.retryable(MAX_ATTEMPTS)) {
     await processPayment(deps, row.id);
-    out.retried++;
+    retried++;
   }
-  const manager = cfg.slack.manager.slackUserId;
-  for (const row of await store.openForms()) {
-    const sent = Date.parse(row.form_sent_at);
-    if (!Number.isFinite(sent)) continue;
-    const label = `*${row.name || row.email || row.id}*`;
-    const url = formUrl(deps, row.id);
-    if (!row.nudged_at && workingMsBetween(sent, t, cfg.businessHours, cfg.timezone) >= (cfg.nudge?.afterWorkingHours ?? 3) * HOUR) {
-      const to = row.notify_slack_id || manager;
-      const text = `Reminder: the closer form for ${label} is still open. The agreement can't go out until it's submitted.`;
-      await slack.dm(to, text, formBlocks(text, url));
-      await store.update(row.id, { nudged_at: new Date(t).toISOString() });
-      out.nudged++;
-    } else if (row.nudged_at && !row.escalated_at && t >= endOfNextBusinessDay(sent, cfg.businessHours, cfg.timezone)) {
-      const sentTo = row.notify_slack_id ? `<@${row.notify_slack_id}>` : 'the team';
-      const text = `${label} paid, and the closer form sent to ${sentTo} on ${formatDateTime(sent, cfg.timezone)} still isn't filled in. No agreement has gone out.`;
-      await slack.dm(manager, text, formBlocks(text, url));
-      await store.update(row.id, { escalated_at: new Date(t).toISOString() });
-      out.escalated++;
-    }
-  }
-  return out;
+  return { retried };
 }
