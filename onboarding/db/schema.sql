@@ -27,3 +27,26 @@ CREATE TABLE IF NOT EXISTS payments (
 DROP INDEX IF EXISTS payments_open_forms;
 CREATE INDEX IF NOT EXISTS payments_open ON payments (client, status) WHERE status IN ('received', 'error', 'open');
 CREATE INDEX IF NOT EXISTS payments_deal ON payments (client, deal_id);
+
+-- Whop dispute / refund events (alerts.js). One row per webhook delivery id.
+CREATE TABLE IF NOT EXISTS alert_events (
+  id           TEXT PRIMARY KEY,                         -- Whop webhook message id (msg_...)
+  client       TEXT        NOT NULL,
+  type         TEXT        NOT NULL,                     -- e.g. dispute.created
+  received_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  raw          JSONB       NOT NULL,
+  status       TEXT        NOT NULL DEFAULT 'received',  -- received | posted | skipped | error
+  attempts     INT         NOT NULL DEFAULT 0,
+  error        TEXT
+);
+CREATE INDEX IF NOT EXISTS alert_events_retry ON alert_events (client, status) WHERE status IN ('received', 'error');
+
+-- The Slack message that started each payment's alert thread. ts is null while it is being posted.
+CREATE TABLE IF NOT EXISTS alert_threads (
+  client      TEXT        NOT NULL,
+  thread_key  TEXT        NOT NULL,                      -- Whop payment id (or the object id when there is none)
+  channel     TEXT        NOT NULL,
+  ts          TEXT,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (client, thread_key)
+);

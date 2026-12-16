@@ -71,6 +71,43 @@ export function neonStore(client) {
       return q`SELECT * FROM payments WHERE client = ${client} AND status IN ('received', 'error', 'open', 'submitted')
         AND COALESCE(paid_at, received_at) >= ${since} ORDER BY COALESCE(paid_at, received_at) DESC LIMIT 200`;
     },
+    // Whop dispute / refund events (alerts.js). false when this delivery was already received.
+    async insertAlertEvent(eventId, type, rawBody) {
+      const rows = await q`INSERT INTO alert_events (id, client, type, raw) VALUES (${eventId}, ${client}, ${type}, ${rawBody})
+        ON CONFLICT (id) DO NOTHING RETURNING id`;
+      return rows.length > 0;
+    },
+    async alertEvent(id) {
+      const rows = await q`SELECT * FROM alert_events WHERE id = ${id} AND client = ${client}`;
+      return rows[0] || null;
+    },
+    async updateAlertEvent(id, { status, error = null, attempts = null }) {
+      await q`UPDATE alert_events SET status = ${status}, error = ${error}, attempts = COALESCE(${attempts}::int, attempts)
+        WHERE id = ${id} AND client = ${client}`;
+    },
+    async retryableAlerts(maxAttempts) {
+      return q`SELECT id FROM alert_events WHERE client = ${client} AND status IN ('received', 'error')
+        AND attempts < ${maxAttempts} AND received_at < now() - interval '5 minutes' ORDER BY received_at`;
+    },
+    async alertThread(key) {
+      const rows = await q`SELECT * FROM alert_threads WHERE client = ${client} AND thread_key = ${key}`;
+      return rows[0] || null;
+    },
+    // true when this caller may post the thread's first message. A claim whose post never finished
+    // (crashed function) can be taken over after 2 minutes.
+    async claimAlertThread(key, channel) {
+      const rows = await q`INSERT INTO alert_threads (client, thread_key, channel) VALUES (${client}, ${key}, ${channel})
+        ON CONFLICT (client, thread_key) DO UPDATE SET channel = EXCLUDED.channel, created_at = now()
+          WHERE alert_threads.ts IS NULL AND alert_threads.created_at < now() - interval '2 minutes'
+        RETURNING thread_key`;
+      return rows.length > 0;
+    },
+    async setAlertThreadTs(key, ts) {
+      await q`UPDATE alert_threads SET ts = ${ts} WHERE client = ${client} AND thread_key = ${key}`;
+    },
+    async releaseAlertThread(key) {
+      await q`DELETE FROM alert_threads WHERE client = ${client} AND thread_key = ${key} AND ts IS NULL`;
+    },
     async retryable(maxAttempts) {
       return q`SELECT * FROM payments WHERE client = ${client} AND status IN ('received', 'error')
         AND attempts < ${maxAttempts} AND received_at < now() - interval '5 minutes' ORDER BY received_at`;

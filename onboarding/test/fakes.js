@@ -71,6 +71,27 @@ export function memoryStore() {
     async update(id, patch) { Object.assign(rows.get(id), patch); },
     async formForDeal(dealId, exceptId) { return [...rows.values()].find((r) => r.deal_id === dealId && r.id !== exceptId && ['open', 'submitted'].includes(r.status)) || null; },
     async recent(since) { return [...rows.values()].filter((r) => ['received', 'error', 'open', 'submitted'].includes(r.status) && (r.paid_at || r.received_at) >= since); },
+    alertRows: new Map(),
+    threads: new Map(),
+    async insertAlertEvent(id, type, raw) {
+      if (this.alertRows.has(id)) return false;
+      this.alertRows.set(id, { id, type, raw, status: 'received', attempts: 0 });
+      return true;
+    },
+    async alertEvent(id) { return this.alertRows.get(id) ? { ...this.alertRows.get(id) } : null; },
+    async updateAlertEvent(id, { status, error = null, attempts = null }) {
+      const r = this.alertRows.get(id);
+      Object.assign(r, { status, error }, attempts == null ? {} : { attempts });
+    },
+    async retryableAlerts(max) { return [...this.alertRows.values()].filter((r) => ['received', 'error'].includes(r.status) && r.attempts < max); },
+    async alertThread(key) { return this.threads.get(key) ? { ...this.threads.get(key) } : null; },
+    async claimAlertThread(key, channel) {
+      if (this.threads.has(key)) return false;
+      this.threads.set(key, { thread_key: key, channel, ts: null });
+      return true;
+    },
+    async setAlertThreadTs(key, ts) { this.threads.get(key).ts = ts; },
+    async releaseAlertThread(key) { if (!this.threads.get(key)?.ts) this.threads.delete(key); },
     async retryable(max) { return [...rows.values()].filter((r) => ['received', 'error'].includes(r.status) && r.attempts < max); },
   };
 }

@@ -1,4 +1,4 @@
-// Hourly (vercel.json): retries payments whose handling failed.
+// Hourly (vercel.json): retries payments whose handling failed and dispute/refund alerts that didn't post.
 // Manual run: GET /api/cron/tick with header Authorization: Bearer $CRON_SECRET
 import { deps } from '../../lib/context.js';
 import { runCron } from '../../lib/service.js';

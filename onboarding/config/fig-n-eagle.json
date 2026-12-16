@@ -39,6 +39,9 @@
       "partnerPhone": "i4xwW8MaJZWmYKOS5UBh"
     }
   },
+  "alerts": {
+    "slackChannel": "C0CSFLB4MJB"
+  },
   "whop": {
     "webhookSecretEnv": "WHOP_WEBHOOK_SECRET",
     "firstPaymentReasons": [
