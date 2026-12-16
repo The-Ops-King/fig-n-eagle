@@ -6,6 +6,7 @@ import { paymentOptions, buildPlan, termsText, planLabel, paidAtFromDate } from 
 import { paymentSettings } from './config.js';
 import { randomBytes } from 'node:crypto';
 import { makeToken } from './token.js';
+import { retryAlerts } from './alerts.js';
 
 export const MAX_ATTEMPTS = 5;
 const HOUR = 3_600_000;
@@ -423,5 +424,6 @@ export async function runCron(deps) {
     await processPayment(deps, row.id);
     retried++;
   }
-  return { retried };
+  const alerts = deps.cfg.alerts ? await retryAlerts(deps) : 0;
+  return { retried, alerts };
 }

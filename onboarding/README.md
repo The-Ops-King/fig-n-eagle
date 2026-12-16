@@ -11,6 +11,7 @@ When a buyer makes their **first payment** on a high-ticket program in Whop, it 
 | 3 | GHL | stage → Won Pending Contract | Branch by program tag (`programs[].tag`), Send Documents & Contracts with that program's agreement. |
 | 4 | GHL | Document Signed | Deal Won, Onboarding (Josh) → Terms Signed, welcome email, invite both parents (platform TBD), → Both Have Access + Welcome Email. |
 | 5 | this app | hourly cron | Retries payments whose handling failed (up to 5 tries). After that they stay in the list marked "needs a look". |
+| 6 | this app | Whop dispute / refund events | Slack alert in `alerts.slackChannel`, one thread per Whop payment. A new message when the first `dispute_alert.created`, `dispute.created` / `.updated` or `resolution_center_case.created` / `.updated` (a refund request) arrives for that payment: amount, buyer, program and what they paid (from this app's stored payment), reason, status, due date, Whop ids. Everything after that on the same payment replies in the thread: the dispute that follows an alert, status changes (with the old status), the case outcome, `refund.created` / `.updated`. A refund with no thread (the team refunding on its own) doesn't post. Stored once per delivery id; a failed post is retried by the hourly cron (up to 5 tries). No one is tagged. |
 
 ## Files
 ```
@@ -19,7 +20,9 @@ api/form/index.js     the form page (GET ?t=<signed token>)
 api/form/search.js    find a client by GHL link, email or name
 api/form/deals.js     a client's live deals
 api/form/submit.js    save the form
-api/cron/tick.js      hourly retries
+api/cron/tick.js      hourly retries (payments and alerts)
+lib/alerts.js         dispute / refund-request Slack alerts
+lib/slack.js          posts to Slack (chat.postMessage)
 lib/service.js        all the logic (testable with fakes)
 lib/terms.js          payment plan checks and the agreement sentence (also runs in the browser)
 lib/page.js           the form's HTML, CSS and script (Fig & Eagle style)
@@ -34,11 +37,12 @@ scripts/preview.js    local form preview with fake data: `npm run preview`
 2. **GHL token** (Settings → Private Integrations), env `GHL_PIT_FIG_N_EAGLE`: `contacts.readonly`, `contacts.write` (also covers tags), `calendars/events.readonly`, `opportunities.readonly`, `opportunities.write`, `users.readonly`. Dedicated to this app.
 3. **GHL deal (opportunity) custom field**: **Payment Terms** (large text, merged into the agreement). Put its id in `config/fig-n-eagle.json` → `ghl.fields.paymentTerms`. Already wired: Payment Type, Cash Colected (deal), Partner First Name / Last Name / Email / Phone (contact, `ghl.contactFields`). The program is a contact tag, `programs[].tag` (`program-live`, `program-capability`).
 4. **GHL workflows** (3 and 4 above). The agreement templates merge deal fields, which GHL only fills when the workflow starts from an opportunity trigger (stage changed). Test with "Create as Draft" first.
-5. **Whop** (Developer → Webhooks): URL `https://<domain>/api/whop/webhook`, event `payment.succeeded`, and the `member:email:read` permission so `customer_email` is sent. Copy the secret (`ws_...`) into `WHOP_WEBHOOK_SECRET`.
+5. **Whop** (Developer → Webhooks): URL `https://<domain>/api/whop/webhook`, events `payment.succeeded`, `dispute_alert.created`, `dispute.created`, `dispute.updated`, `resolution_center_case.created`, `resolution_center_case.updated`, `refund.created`, `refund.updated`, and the `member:email:read` permission so emails are sent. Other events are answered and ignored. Copy the secret (`ws_...`) into `WHOP_WEBHOOK_SECRET`.
 6. **Env vars**: see `.env.example`. `FORM_SECRET` and `CRON_SECRET`: long random strings.
 7. **Config**: `programs[].match` are words in the Whop product name (`whopProductIds` only to pin a product that the name doesn't identify). `payment.planCounts` are the "N payments" options and `payment.planInterval` how often they are charged. `payment.financing`, `payment.deposit` and every payment type must be options of the GHL Payment Type field (`paymentTypes`); `paymentTypeByCount` maps a number of payments to one. Paid in full and Custom are always offered.
    **Closers** come from GHL, read on every page load: the team members of the calendars in `ghl.closerCalendars.groupIds` or whose name contains one of `ghl.closerCalendars.names`. Add someone to a closer calendar in GHL and they appear; `ghl.notClosers` never do. If no calendar matches, every user but `notClosers` is listed.
-8. **Team link**: one signed link (`/api/form?t=...`, valid 365 days) for the whole sales team; anyone holding it can open the list and submit. Keep it inside the team. Rotating `FORM_SECRET` revokes it.
+8. **Slack alerts**: a Slack app in the workspace with the bot scope `chat:write`, installed, its Bot User OAuth Token (`xoxb-...`) in `SLACK_BOT_TOKEN`, and the bot invited to the channel in `alerts.slackChannel` (a private channel needs the invite). Remove `alerts` from the config to turn alerts off.
+9. **Team link**: one signed link (`/api/form?t=...`, valid 365 days) for the whole sales team; anyone holding it can open the list and submit. Keep it inside the team. Rotating `FORM_SECRET` revokes it.
 
 ## Tests
 `npm test` runs everything against fakes (no network). `npm run preview` serves the form locally with fake data.

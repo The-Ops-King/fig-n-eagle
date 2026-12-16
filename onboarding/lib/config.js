@@ -41,6 +41,7 @@ export function validate(cfg) {
   need(!pay.planInterval || (cfg.intervals || []).includes(pay.planInterval), 'payment.planInterval must be one of intervals');
   const cc = cfg.ghl.closerCalendars;
   need(!cc || (Array.isArray(cc.groupIds || []) && Array.isArray(cc.names || [])), 'ghl.closerCalendars takes groupIds and names arrays');
+  need(!cfg.alerts || /^[CG][A-Z0-9]+$/.test(cfg.alerts.slackChannel || ''), 'alerts.slackChannel must be a Slack channel id (C...)');
   need(Array.isArray(cfg.whop?.firstPaymentReasons) && cfg.whop.firstPaymentReasons.length, 'whop.firstPaymentReasons required');
 }
 

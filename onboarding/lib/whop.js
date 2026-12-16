@@ -20,7 +20,7 @@ export function verifyWhopSignature({ rawBody, id, timestamp, signature, secret,
 
 // Whop money is either an object { amount: "3500.00", currency } (API 2026-08-14 and later) or a
 // plain number in dollars (older pins). Returns whole cents, or null.
-function cents(m) {
+export function cents(m) {
   if (m == null) return null;
   const v = typeof m === 'object' ? m.amount : m;
   const n = Number(v);
@@ -28,7 +28,7 @@ function cents(m) {
 }
 
 // Whop timestamps are ISO strings, or unix seconds on older pins.
-function isoTime(v) {
+export function isoTime(v) {
   if (v == null || v === '') return null;
   const ms = typeof v === 'number' ? (v < 1e12 ? v * 1000 : v) : Date.parse(v);
   return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
