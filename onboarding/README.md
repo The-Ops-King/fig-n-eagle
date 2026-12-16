@@ -21,6 +21,7 @@ api/form/search.js    find a client by GHL link, email or name
 api/form/deals.js     a client's live deals
 api/form/submit.js    save the form
 api/cron/tick.js      hourly retries (payments and alerts)
+api/alerts/test.js    posts a sample alert thread (team link token + &send=1)
 lib/alerts.js         dispute / refund-request Slack alerts
 lib/slack.js          posts to Slack (chat.postMessage)
 lib/service.js        all the logic (testable with fakes)

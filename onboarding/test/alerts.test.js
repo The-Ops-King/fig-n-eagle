@@ -134,3 +134,13 @@ test('message text without our payment record or buyer still reads cleanly', () 
   assert.equal(replyText(normalizeAlert(refund({ status: 'failed', failure_message: 'Card expired' })), {}, 'America/New_York'),
     '*Refund started* $3,500.00 · Status: Failed · Reason: Requested by customer · Card expired');
 });
+
+test('test alert posts an example message and one thread reply, clearly marked', async () => {
+  const { deps, slack } = setup();
+  const { sendTestAlert } = await import('../lib/alerts.js');
+  assert.equal(await sendTestAlert(deps), 'ts_1');
+  assert.equal(slack.posts.length, 2);
+  assert.match(slack.posts[0].text, /^_Test alert with example data\. No action needed\._\n\*New refund request\* \$3,500\.00\nJane Example/);
+  assert.equal(slack.posts[1].threadTs, 'ts_1');
+  assert.match(slack.posts[1].text, /Refund request update\* · Status: Under review \(was Awaiting merchant\)/);
+});
