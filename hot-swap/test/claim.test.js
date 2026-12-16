@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { creditClaimer } from '../lib/service.js';
+import { creditClaimer, clashPrompt } from '../lib/service.js';
 
 // Dec 8: David assigned Vince's 12 PM ET call (Midori Wall, calendar B) to Happiness.
 // The app moved only deal + contact owner, so the call never showed on her calendar.
@@ -65,4 +65,28 @@ test('tag name comes from config when set', async () => {
   const ghl = fakeGhl();
   await creditClaimer({ ...cfg, ghl: { hotSwapTag: 'hs' } }, ghl, team, req, happiness);
   assert.deepEqual(ghl.calls[0], ['tag', 'C1', ['hs']]);
+});
+
+// Dec 16: Vince had claimed Heidi Watkins at 4 PM ET; she pushed to 4:30 by text, so the call
+// still sat at 4 PM on his calendar and the app refused Suzanne Deitering's 4 PM swap outright.
+const clashReq = { id: 30, contact_name: 'Suzanne Deitering' };
+const heidi = { title: 'Heidi Watkins', startTime: '2026-12-16T13:00:00-08:00' };
+
+test('overlapping call asks to take it anyway instead of refusing', () => {
+  const r = clashPrompt(cfg, clashReq, heidi, { slackUserId: 'U_VINCE', name: 'Vince Snyder' });
+  assert.equal(r.ok, false);
+  assert.match(r.message, /Heidi Watkins\* at 4:00 PM ET/);
+  assert.match(r.message, /still take \*Suzanne Deitering\*/);
+  const btn = r.blocks[1].elements[0];
+  assert.equal(btn.action_id, 'claim_force');
+  assert.equal(btn.value, '30');
+});
+
+test('manager assignment over a clash asks the manager, keeps who is being assigned', () => {
+  const r = clashPrompt(cfg, clashReq, heidi, { slackUserId: 'U_VINCE', name: 'Vince Snyder', assignedBy: 'U_DAVID' });
+  assert.match(r.message, /^Vince Snyder already has/);
+  const btn = r.blocks[1].elements[0];
+  assert.equal(btn.action_id, 'assign_force');
+  assert.equal(btn.value, '30|U_VINCE');
+  assert.equal(btn.text.text, 'Assign to Vince anyway');
 });

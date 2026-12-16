@@ -1164,7 +1164,7 @@ async function cancelEscalation(cfg, slack, req) {
   if (fresh?.escalation_msg_id) await slack.unschedule(channel, fresh.escalation_msg_id).catch(() => {});
 }
 
-export async function claimSwap(cfg, { ghl, slack, team, requestId, slackUserId, assignedBy }) {
+export async function claimSwap(cfg, { ghl, slack, team, requestId, slackUserId, assignedBy, force = false }) {
   const req = await store.getRequest(requestId);
   if (!req) return { ok: false, message: 'Request not found.' };
   if (req.status !== 'open') return { ok: false, message: 'Already claimed.' };
@@ -1172,12 +1172,16 @@ export async function claimSwap(cfg, { ghl, slack, team, requestId, slackUserId,
   if (!me) return { ok: false, message: assignedBy ? `<@${slackUserId}> isn't in the hot-swap pool. Add them first with \`/hotswap add\`.` : "You're not in the hot-swap pool, so the appointment can't be assigned to you in GHL." };
   if (me.ghlUserId === req.from_ghl_user_id) return { ok: false, message: "That's your own appointment." };
 
-  // Don't hand someone a call that overlaps another call they already have.
-  const start = Date.parse(req.appt_start);
-  const clash = (await ghl.userEvents(me.ghlUserId, start - HOUR, start + HOUR))
-    .filter((e) => e.id !== req.appointment_id)
-    .find((e) => Date.parse(e.startTime) < start + 45 * 60_000 && Date.parse(e.endTime) > start);
-  if (clash) return { ok: false, message: `You already have a call at ${formatTime(Date.parse(clash.startTime), cfg.timezone)} ET that overlaps.` };
+  // A call on their calendar at the same time needs a second click, not a hard stop: the
+  // calendar can't know that call was pushed, no-showed or ended early (Dec 16: Vince's 4 PM
+  // swap moved to 4:30 by text, so he couldn't claim Suzanne Deitering's 4 PM).
+  if (!force) {
+    const start = Date.parse(req.appt_start);
+    const clash = (await ghl.userEvents(me.ghlUserId, start - HOUR, start + HOUR))
+      .filter((e) => e.id !== req.appointment_id)
+      .find((e) => Date.parse(e.startTime) < start + 45 * 60_000 && Date.parse(e.endTime) > start);
+    if (clash) return clashPrompt(cfg, req, clash, { slackUserId, name: me.name, assignedBy });
+  }
 
   const won = await store.claimRequest(req.id, me.ghlUserId, slackUserId);
   if (!won) return { ok: false, message: 'Someone else just claimed it.' };
@@ -1208,6 +1212,26 @@ export async function claimSwap(cfg, { ghl, slack, team, requestId, slackUserId,
     return { ok: true, message: `Assigned to ${me.name}. ${status}` };
   }
   return { ok: true, message: status || 'Claimed.' };
+}
+
+// "Take it anyway" prompt for a claim that overlaps a call already on the claimer's calendar.
+// For a manager assignment it goes to the manager and names the person being assigned.
+export function clashPrompt(cfg, req, clash, { slackUserId, name, assignedBy }) {
+  const tz = cfg.timezone;
+  const what = `*${(clash.title || 'a call').trim()}* at ${formatTime(Date.parse(clash.startTime), tz)} ET`;
+  const text = assignedBy
+    ? `${name} already has ${what} on their calendar. If that call moved or isn't happening, assign *${req.contact_name}* to them anyway.`
+    : `You already have ${what} on your calendar. If that call moved or isn't happening, you can still take *${req.contact_name}*.`;
+  const button = assignedBy
+    ? { text: `Assign to ${name.split(' ')[0]} anyway`, action_id: 'assign_force', value: `${req.id}|${slackUserId}` }
+    : { text: 'Take it anyway', action_id: 'claim_force', value: String(req.id) };
+  return {
+    ok: false, clash: true, message: text,
+    blocks: [
+      { type: 'section', text: { type: 'mrkdwn', text } },
+      { type: 'actions', elements: [{ type: 'button', style: 'primary', text: { type: 'plain_text', text: button.text }, action_id: button.action_id, value: button.value }] },
+    ],
+  };
 }
 
 const swapTag = (cfg) => cfg.ghl.hotSwapTag || 'hot-swapped';

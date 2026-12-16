@@ -84,8 +84,19 @@ export async function POST(request) {
         });
         return empty();
       }
+      case 'assign_force': {
+        const [requestId, pick] = String(action.value).split('|');
+        background(async (ctx) => {
+          if (!svc.isManager(ctx.team, user)) return { message: `Only ${ctx.team.manager.name} can assign a hot swap.` };
+          return svc.claimSwap(cfg, { ...ctx, requestId, slackUserId: pick, assignedBy: user, force: true });
+        });
+        return empty();
+      }
       case 'claim':
         background((ctx) => svc.claimSwap(cfg, { ...ctx, requestId: action.value, slackUserId: user }));
+        return empty();
+      case 'claim_force':
+        background((ctx) => svc.claimSwap(cfg, { ...ctx, requestId: action.value, slackUserId: user, force: true }));
         return empty();
       default:
         return empty();
