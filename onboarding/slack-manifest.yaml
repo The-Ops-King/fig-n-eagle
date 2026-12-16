@@ -1,0 +1,20 @@
+# Slack app for the Whop dispute / refund alerts (lib/alerts.js).
+# api.slack.com/apps -> Create New App -> From a manifest -> pick the workspace -> paste this.
+# Then Install to Workspace, copy the Bot User OAuth Token (xoxb-...) into SLACK_BOT_TOKEN,
+# and /invite @Whop Alerts in the alerts channel.
+display_information:
+  name: Whop Alerts
+  description: Posts Whop disputes and refund requests, with updates in the thread
+  background_color: "#152741"
+features:
+  bot_user:
+    display_name: Whop Alerts
+    always_online: true
+oauth_config:
+  scopes:
+    bot:
+      - chat:write
+settings:
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false
