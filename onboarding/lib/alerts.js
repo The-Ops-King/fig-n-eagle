@@ -171,3 +171,21 @@ export async function retryAlerts(deps) {
   }
   return retried;
 }
+
+// A sample thread (refund request, then its update) posted by the real bot, to show the channel
+// what alerts look like and that Slack is wired up. Example data only; nothing is stored.
+export async function sendTestAlert(deps) {
+  const { cfg, slack } = deps;
+  const channel = cfg.alerts.slackChannel;
+  const tz = cfg.timezone;
+  const due = new Date(Date.now() + 3 * 86_400_000).toISOString();
+  const data = { id: 'reso_example', amount: 3500, currency: 'usd', reason: 'product_unacceptable', status: 'awaiting_merchant',
+    response_due_at: due, payment: { id: 'pay_example' }, buyer: { name: 'Jane Example', email: 'jane@example.com' } };
+  const info = { product: cfg.programs[0]?.name, paidCents: 350000, paidAt: new Date(Date.now() - 5 * 86_400_000).toISOString() };
+  const created = normalizeAlert({ type: 'resolution_center_case.created', data });
+  const updated = normalizeAlert({ type: 'resolution_center_case.updated', data: { ...data, status: 'under_review' }, previous_attributes: { status: 'awaiting_merchant' } });
+  const note = '_Test alert with example data. No action needed._';
+  const ts = await slack.post({ channel, text: `${note}\n${rootText(created, info, tz)}` });
+  await slack.post({ channel, threadTs: ts, text: `${note}\n${replyText(updated, info, tz)}` });
+  return ts;
+}
