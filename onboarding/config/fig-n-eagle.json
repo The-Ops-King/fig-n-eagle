@@ -40,7 +40,7 @@
     }
   },
   "alerts": {
-    "slackChannel": "C0CSFLB4MJB"
+    "slackChannel": "C0CRC1ASF2T"
   },
   "whop": {
     "webhookSecretEnv": "WHOP_WEBHOOK_SECRET",
