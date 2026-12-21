@@ -12,6 +12,7 @@ When a buyer makes their **first payment** on a high-ticket program in Whop, it 
 | 4 | GHL | Document Signed | Deal Won, Onboarding (Josh) → Terms Signed, welcome email, invite both parents (platform TBD), → Both Have Access + Welcome Email. |
 | 5 | this app | hourly cron | Retries payments whose handling failed (up to 5 tries). After that they stay in the list marked "needs a look". |
 | 6 | this app | Whop dispute / refund events | Slack alert in `alerts.slackChannel`, one thread per Whop payment. A new message when the first `dispute_alert.created`, `dispute.created` / `.updated` or `resolution_center_case.created` / `.updated` (a refund request) arrives for that payment: amount, buyer, program and what they paid (from this app's stored payment), reason, status, due date, Whop ids. Everything after that on the same payment replies in the thread: the dispute that follows an alert, status changes (with the old status), the case outcome, `refund.created` / `.updated`. A refund with no thread (the team refunding on its own) doesn't post. Stored once per delivery id; a failed post is retried by the hourly cron (up to 5 tries). No one is tagged. |
+| 7 | this app | 5 PM (client time) each day | Slack post in `missingForms.slackChannel` listing every new client who paid on or after `missingForms.from` and has no closer form yet (one line per client, oldest first: program, amount, paid day, closer, days waiting), tagging `missingForms.mention`. Renewals and later payments never get a form, so they never show. A client stays on the list daily until the form is submitted. Nothing posts when nothing is missing. Off until `from` (the launch day) is set. Sent by the hourly cron at or after `missingForms.hour`, once per day; a failed post is tried again the next hour. |
 
 ## Files
 ```
@@ -20,9 +21,10 @@ api/form/index.js     the form page (GET ?t=<signed token>)
 api/form/search.js    find a client by GHL link, email or name
 api/form/deals.js     a client's live deals
 api/form/submit.js    save the form
-api/cron/tick.js      hourly retries (payments and alerts)
+api/cron/tick.js      hourly retries (payments and alerts) and the daily missing-forms post
 api/alerts/test.js    posts a sample alert thread (team link token + &send=1)
 lib/alerts.js         dispute / refund-request Slack alerts
+lib/missing.js        end-of-day list of missing closer forms
 lib/slack.js          posts to Slack (chat.postMessage)
 lib/service.js        all the logic (testable with fakes)
 lib/terms.js          payment plan checks and the agreement sentence (also runs in the browser)
@@ -42,7 +44,7 @@ scripts/preview.js    local form preview with fake data: `npm run preview`
 6. **Env vars**: see `.env.example`. `FORM_SECRET` and `CRON_SECRET`: long random strings.
 7. **Config**: `programs[].match` are words in the Whop product name (`whopProductIds` only to pin a product that the name doesn't identify). `payment.planCounts` are the "N payments" options and `payment.planInterval` how often they are charged. `payment.financing`, `payment.deposit` and every payment type must be options of the GHL Payment Type field (`paymentTypes`); `paymentTypeByCount` maps a number of payments to one. Paid in full and Custom are always offered.
    **Closers** come from GHL, read on every page load: the team members of the calendars in `ghl.closerCalendars.groupIds` or whose name contains one of `ghl.closerCalendars.names`. Add someone to a closer calendar in GHL and they appear; `ghl.notClosers` never do. If no calendar matches, every user but `notClosers` is listed.
-8. **Slack alerts**: create the app from `slack-manifest.yaml` (or by hand: in the workspace with the bot scope `chat:write`), install it, its Bot User OAuth Token (`xoxb-...`) in `SLACK_BOT_TOKEN`, and the bot invited to the channel in `alerts.slackChannel` (a private channel needs the invite). Remove `alerts` from the config to turn alerts off.
+8. **Slack alerts**: create the app from `slack-manifest.yaml` (or by hand: in the workspace with the bot scope `chat:write`), install it, its Bot User OAuth Token (`xoxb-...`) in `SLACK_BOT_TOKEN`, and the bot invited to the channel in `alerts.slackChannel` (a private channel needs the invite). Remove `alerts` from the config to turn alerts off. The missing-forms post needs the same bot in `missingForms.slackChannel` (invite it there too).
 9. **Team link**: one signed link (`/api/form?t=...`, valid 365 days) for the whole sales team; anyone holding it can open the list and submit. Keep it inside the team. Rotating `FORM_SECRET` revokes it.
 
 ## Tests

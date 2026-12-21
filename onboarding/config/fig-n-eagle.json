@@ -42,6 +42,11 @@
   "alerts": {
     "slackChannel": "C0CRC1ASF2T"
   },
+  "missingForms": {
+    "slackChannel": "C0APRE6B1PC",
+    "hour": 17,
+    "mention": "U0A5AGHU0RY"
+  },
   "whop": {
     "webhookSecretEnv": "WHOP_WEBHOOK_SECRET",
     "firstPaymentReasons": [

@@ -7,6 +7,7 @@ import { paymentSettings } from './config.js';
 import { randomBytes } from 'node:crypto';
 import { makeToken } from './token.js';
 import { retryAlerts } from './alerts.js';
+import { missingFormsReport } from './missing.js';
 
 export const MAX_ATTEMPTS = 5;
 const HOUR = 3_600_000;
@@ -417,7 +418,8 @@ export async function submitForm(deps, paymentId, body) {
 
 // ---------------------------------------------------------------- workflow 5: retries
 
-// Hourly: payments whose handling failed (GHL down, timeouts) are tried again.
+// Hourly: payments whose handling failed (GHL down, timeouts) are tried again, alerts that didn't post
+// are retried, and the end-of-day missing-forms list goes out (missing.js).
 export async function runCron(deps) {
   let retried = 0;
   for (const row of await deps.store.retryable(MAX_ATTEMPTS)) {
@@ -425,5 +427,7 @@ export async function runCron(deps) {
     retried++;
   }
   const alerts = deps.cfg.alerts ? await retryAlerts(deps) : 0;
-  return { retried, alerts };
+  // Its own failure shouldn't stop the retries above; it tries again next hour.
+  const missingForms = await missingFormsReport(deps).catch((e) => { console.error('missing forms report failed', e); return `error: ${e.message}`; });
+  return { retried, alerts, missingForms };
 }

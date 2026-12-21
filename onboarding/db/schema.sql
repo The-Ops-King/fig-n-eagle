@@ -50,3 +50,12 @@ CREATE TABLE IF NOT EXISTS alert_threads (
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (client, thread_key)
 );
+
+-- Once-a-day posts (missing.js): a row means that day's post is done or under way.
+CREATE TABLE IF NOT EXISTS daily_posts (
+  client      TEXT        NOT NULL,
+  kind        TEXT        NOT NULL,                      -- missing_forms
+  day         DATE        NOT NULL,                      -- local day in the client's time zone
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (client, kind, day)
+);
