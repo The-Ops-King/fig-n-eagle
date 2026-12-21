@@ -93,6 +93,7 @@ export function memoryStore() {
     async setAlertThreadTs(key, ts) { this.threads.get(key).ts = ts; },
     async releaseAlertThread(key) { if (!this.threads.get(key)?.ts) this.threads.delete(key); },
     daily: new Set(),
+    async agreementsToRetry() { return [...rows.values()].filter((r) => r.status === 'submitted' && !r.agreement_requested_at); },
     async openForms(fromDay) { return [...rows.values()].filter((r) => ['error', 'open'].includes(r.status) && (r.paid_at || r.received_at) >= fromDay); },
     async claimDaily(kind, day) { const k = `${kind}:${day}`; if (this.daily.has(k)) return false; this.daily.add(k); return true; },
     async releaseDaily(kind, day) { this.daily.delete(`${kind}:${day}`); },

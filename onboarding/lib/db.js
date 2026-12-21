@@ -32,7 +32,7 @@ function sql() {
 }
 
 const COLUMNS = new Set(['status', 'reason', 'attempts', 'error', 'contact_id', 'deal_id', 'closer_user_id',
-  'submitted_at', 'submission', 'program_key']);
+  'submitted_at', 'submission', 'program_key', 'agreement_requested_at', 'agreement_error']);
 
 // The store the service uses. Tests swap in memoryStore() with the same methods.
 export function neonStore(client) {
@@ -123,6 +123,11 @@ export function neonStore(client) {
     },
     async releaseDaily(kind, day) {
       await q`DELETE FROM daily_posts WHERE client = ${client} AND kind = ${kind} AND day = ${day}`;
+    },
+    // Submitted forms whose agreement webhook call failed, submitted within the last few hours.
+    async agreementsToRetry(hours) {
+      return q`SELECT id FROM payments WHERE client = ${client} AND status = 'submitted' AND agreement_requested_at IS NULL
+        AND submitted_at > now() - make_interval(hours => ${hours}::int) AND submitted_at < now() - interval '5 minutes' ORDER BY submitted_at`;
     },
     async retryable(maxAttempts) {
       return q`SELECT * FROM payments WHERE client = ${client} AND status IN ('received', 'error')

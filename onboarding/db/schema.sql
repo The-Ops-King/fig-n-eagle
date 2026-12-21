@@ -25,6 +25,9 @@ CREATE TABLE IF NOT EXISTS payments (
 );
 -- payments_open replaced payments_open_forms when the 'sent' status became 'open'.
 DROP INDEX IF EXISTS payments_open_forms;
+-- When the GHL agreement workflow was called for a submitted form (agreement.js), and why it last failed.
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS agreement_requested_at TIMESTAMPTZ;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS agreement_error TEXT;
 CREATE INDEX IF NOT EXISTS payments_open ON payments (client, status) WHERE status IN ('received', 'error', 'open');
 CREATE INDEX IF NOT EXISTS payments_deal ON payments (client, deal_id);
 
