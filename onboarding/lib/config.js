@@ -42,6 +42,9 @@ export function validate(cfg) {
   const cc = cfg.ghl.closerCalendars;
   need(!cc || (Array.isArray(cc.groupIds || []) && Array.isArray(cc.names || [])), 'ghl.closerCalendars takes groupIds and names arrays');
   need(!cfg.alerts || /^[CG][A-Z0-9]+$/.test(cfg.alerts.slackChannel || ''), 'alerts.slackChannel must be a Slack channel id (C...)');
+  for (const c of cfg.ghl.checkouts || []) {
+    need(/^\/[\w-]/.test(c.path || '') && cfg.programs.some((p) => p.key === c.program), `ghl.checkouts entry needs a /path and a program key: ${JSON.stringify(c)}`);
+  }
   const mf = cfg.missingForms;
   need(!mf || /^[CG][A-Z0-9]+$/.test(mf.slackChannel || ''), 'missingForms.slackChannel must be a Slack channel id (C...)');
   need(!mf?.from || /^\d{4}-\d{2}-\d{2}$/.test(mf.from), 'missingForms.from must be a day (YYYY-MM-DD)');

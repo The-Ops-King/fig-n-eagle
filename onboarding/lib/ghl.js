@@ -134,6 +134,20 @@ export function ghlClient(cfg, { fetchImpl = fetch, token = process.env[cfg.ghl.
       return call(`/contacts/${contactId}/tags`, { method: 'DELETE', body: { tags } });
     },
 
+    // Payment transactions (GHL checkouts), for one contact or since a day (YYYY-MM-DD), newest first.
+    async transactions({ contactId = null, startAt = null } = {}) {
+      const out = [];
+      for (let offset = 0; offset < 1000; offset += 100) {
+        const q = new URLSearchParams({ altId: locationId, altType: 'location', limit: '100', offset: String(offset) });
+        if (contactId) q.set('contactId', contactId);
+        if (startAt) q.set('startAt', startAt);
+        const { data = [], totalCount = 0 } = await call(`/payments/transactions?${q}`);
+        out.push(...data);
+        if (!data.length || out.length >= totalCount) break;
+      }
+      return out;
+    },
+
     async addNote(contactId, body) {
       return call(`/contacts/${contactId}/notes`, { method: 'POST', body: { body } });
     },
