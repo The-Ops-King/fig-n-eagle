@@ -51,6 +51,7 @@ export function fakeGhl(seed = {}) {
       return {};
     },
     async updateContact(id, body) { calls.push(['updateContact', id, body]); },
+    async transactions({ contactId = null } = {}) { return (s.transactions || []).filter((t) => !contactId || t.contactId === contactId); },
     async addTags(id, tags) { calls.push(['addTags', id, tags]); },
     async removeTags(id, tags) { calls.push(['removeTags', id, tags]); },
     async addNote(contactId, body) { calls.push(['addNote', contactId, body]); },
@@ -69,6 +70,7 @@ export function memoryStore() {
     },
     async get(id) { return rows.get(id) ? { ...rows.get(id) } : null; },
     async update(id, patch) { Object.assign(rows.get(id), patch); },
+    async formForContact(contactId, programKey, exceptId) { return [...rows.values()].find((r) => r.contact_id === contactId && r.program_key === programKey && r.id !== exceptId && ['open', 'submitted', 'error'].includes(r.status)) || null; },
     async formForDeal(dealId, exceptId) { return [...rows.values()].find((r) => r.deal_id === dealId && r.id !== exceptId && ['open', 'submitted'].includes(r.status)) || null; },
     async recent(since) { return [...rows.values()].filter((r) => ['received', 'error', 'open', 'submitted'].includes(r.status) && (r.paid_at || r.received_at) >= since); },
     alertRows: new Map(),

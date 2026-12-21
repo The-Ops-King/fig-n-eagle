@@ -32,6 +32,11 @@
       "cashCollected": "Nf78NPDAYmvLlnAaynll",
       "paymentTerms": "HexaArR5mz4UjmJRVKou"
     },
+    "checkouts": [
+      { "path": "/cap-checkout-c", "program": "capability" },
+      { "path": "/mentorfamilydeposit", "program": "live" },
+      { "path": "/mentorfamilycheckout", "program": "live" }
+    ],
     "contactFields": {
       "partnerFirstName": "UcgLvYVQvRGJ2FaFfMI1",
       "partnerLastName": "WFyQbCPSH5kbm4S2YCMz",

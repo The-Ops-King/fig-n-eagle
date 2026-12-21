@@ -9,6 +9,7 @@ import { makeToken } from './token.js';
 import { retryAlerts } from './alerts.js';
 import { missingFormsReport } from './missing.js';
 import { requestAgreement, retryAgreements } from './agreement.js';
+import { sweepGhlPayments } from './ghlpay.js';
 
 export const MAX_ATTEMPTS = 5;
 const HOUR = 3_600_000;
@@ -112,15 +113,27 @@ export async function processPayment(deps, paymentId) {
       return { ignored: true };
     }
 
-    const contact = await ghl.contactByEmail(payment.email);
+    // GHL checkout payments name their contact; Whop ones are matched by email.
+    const ghlContactId = payment.metadata.ghl_contact_id;
+    const contact = ghlContactId ? await ghl.contact(ghlContactId) : await ghl.contactByEmail(payment.email);
     const deals = contact ? await ghl.salesDeals(contact.id) : [];
     const deal = deals.length === 1 ? deals[0] : null;
     let reason = null;
-    if (!payment.email) reason = 'Whop sent no email for this buyer';
+    if (!contact && ghlContactId) reason = `GHL contact ${ghlContactId} not found`;
+    else if (!payment.email && !contact) reason = 'Whop sent no email for this buyer';
     else if (!contact) reason = `No GHL contact with the email ${payment.email}`;
     else if (!deals.length) reason = 'The contact has no open or won deal in the Catalyst Pipeline';
     else if (deals.length > 1) reason = `The contact has ${deals.length} live deals in the Catalyst Pipeline`;
 
+    // One form per client and program: a deposit in GHL and the balance in Whop (or the other way round) share it.
+    if (contact) {
+      const other = await store.formForContact(contact.id, program.key, paymentId);
+      if (other) {
+        await store.update(paymentId, { status: 'duplicate', program_key: program.key, contact_id: contact.id, deal_id: deal?.id || null,
+          reason: `This client already has a ${program.name} form (payment ${other.id})` });
+        return { duplicate: true };
+      }
+    }
     if (deal) {
       const other = await store.formForDeal(deal.id, paymentId);
       if (other) {
@@ -130,9 +143,12 @@ export async function processPayment(deps, paymentId) {
       }
     }
 
-    const closerId = contact ? await pickCloser(deps, { contactId: contact.id, deal, before: payment.paidAt, ownerFallback: !program.requiresCloser }) : null;
+    // A GHL closer checkout page (ghl.checkouts) means a closer sold it, whatever the calendar says.
+    const closerCheckout = payment.metadata.closer_checkout === 'true';
+    const strict = program.requiresCloser && !closerCheckout;
+    const closerId = contact ? await pickCloser(deps, { contactId: contact.id, deal, before: payment.paidAt, ownerFallback: !strict }) : null;
     // Programs that are also sold at checkout with no call (requiresCloser) only need a form when a closer sold them.
-    if (program.requiresCloser && !closerId) {
+    if (strict && !closerId) {
       await store.update(paymentId, { status: 'ignored', program_key: program.key, contact_id: contact?.id || null,
         reason: contact ? 'Bought at checkout (no closer call before the payment)' : `Bought at checkout (no GHL contact with the email ${payment.email || '(none)'})` });
       return { ignored: true };
@@ -405,7 +421,7 @@ export async function submitForm(deps, paymentId, body) {
     `Program: ${program.name}. Payment option: ${option.label}${plan.paymentType ? ` (${plan.paymentType})` : ''}. Plan: ${planLabel(plan.rows)}.`,
     terms,
     !hasPartner ? 'No second parent entered.' : `Second parent: ${[partner.firstName, partner.lastName].filter(Boolean).join(' ')}, ${partner.email}${partner.phone ? `, ${partner.phone}` : ''}.`,
-    `Closer: ${closerName}. ${manual ? 'No payment on file. Entered by the closer.' : `Whop payment ${payment.id}.`}`,
+    `Closer: ${closerName}. ${manual ? 'No payment on file. Entered by the closer.' : payment.metadata.source === 'ghl' ? `GHL payment ${payment.metadata.ghl_transaction_id} (${payment.metadata.checkout}).` : `Whop payment ${payment.id}.`}`,
   ].join('\n');
   await ghl.addNote(body.contactId, note).catch((e) => console.error('note failed', e));
 
@@ -428,6 +444,8 @@ export async function submitForm(deps, paymentId, body) {
 // Hourly: payments whose handling failed (GHL down, timeouts) are tried again, alerts that didn't post
 // are retried, and the end-of-day missing-forms list goes out (missing.js).
 export async function runCron(deps) {
+  // GHL checkout payments a webhook ping missed (ghlpay.js). A GHL outage shouldn't stop the rest.
+  const ghlPayments = await sweepGhlPayments(deps).catch((e) => { console.error('GHL payment sweep failed', e); return `error: ${e.message}`; });
   let retried = 0;
   for (const row of await deps.store.retryable(MAX_ATTEMPTS)) {
     await processPayment(deps, row.id);
@@ -437,5 +455,5 @@ export async function runCron(deps) {
   const agreements = await retryAgreements(deps);
   // Its own failure shouldn't stop the retries above; it tries again next hour.
   const missingForms = await missingFormsReport(deps).catch((e) => { console.error('missing forms report failed', e); return `error: ${e.message}`; });
-  return { retried, alerts, agreements, missingForms };
+  return { ghlPayments, retried, alerts, agreements, missingForms };
 }

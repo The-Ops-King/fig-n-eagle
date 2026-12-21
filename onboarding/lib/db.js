@@ -66,6 +66,13 @@ export function neonStore(client) {
         AND status IN ('open', 'submitted') ORDER BY received_at LIMIT 1`;
       return rows[0] || null;
     },
+    // A form (open or submitted) this client already has for this program, from the last 120 days.
+    async formForContact(contactId, programKey, exceptId) {
+      const rows = await q`SELECT * FROM payments WHERE client = ${client} AND contact_id = ${contactId} AND program_key = ${programKey}
+        AND id <> ${exceptId} AND status IN ('open', 'submitted', 'error') AND COALESCE(paid_at, received_at) > now() - interval '120 days'
+        ORDER BY received_at LIMIT 1`;
+      return rows[0] || null;
+    },
     // Payments that started a sale (form open, waiting, failed or done) since an ISO time.
     async recent(since) {
       return q`SELECT * FROM payments WHERE client = ${client} AND status IN ('received', 'error', 'open', 'submitted')
