@@ -32,7 +32,7 @@ function sql() {
 }
 
 const COLUMNS = new Set(['status', 'reason', 'attempts', 'error', 'contact_id', 'deal_id', 'closer_user_id',
-  'submitted_at', 'submission', 'program_key']);
+  'submitted_at', 'submission', 'program_key', 'agreement_requested_at', 'agreement_error']);
 
 // The store the service uses. Tests swap in memoryStore() with the same methods.
 export function neonStore(client) {
@@ -107,6 +107,27 @@ export function neonStore(client) {
     },
     async releaseAlertThread(key) {
       await q`DELETE FROM alert_threads WHERE client = ${client} AND thread_key = ${key} AND ts IS NULL`;
+    },
+    // First payments still waiting on their closer form (open, or failed and needing a look), paid on or
+    // after a local day (YYYY-MM-DD). Rows still being processed are left out: they may be renewals.
+    async openForms(fromDay, timeZone) {
+      return q`SELECT * FROM payments WHERE client = ${client} AND status IN ('error', 'open')
+        AND COALESCE(paid_at, received_at) >= (${fromDay}::date::timestamp AT TIME ZONE ${timeZone})
+        ORDER BY COALESCE(paid_at, received_at)`;
+    },
+    // true for the first caller on a day: one daily post per kind.
+    async claimDaily(kind, day) {
+      const rows = await q`INSERT INTO daily_posts (client, kind, day) VALUES (${client}, ${kind}, ${day})
+        ON CONFLICT DO NOTHING RETURNING day`;
+      return rows.length > 0;
+    },
+    async releaseDaily(kind, day) {
+      await q`DELETE FROM daily_posts WHERE client = ${client} AND kind = ${kind} AND day = ${day}`;
+    },
+    // Submitted forms whose agreement webhook call failed, submitted within the last few hours.
+    async agreementsToRetry(hours) {
+      return q`SELECT id FROM payments WHERE client = ${client} AND status = 'submitted' AND agreement_requested_at IS NULL
+        AND submitted_at > now() - make_interval(hours => ${hours}::int) AND submitted_at < now() - interval '5 minutes' ORDER BY submitted_at`;
     },
     async retryable(maxAttempts) {
       return q`SELECT * FROM payments WHERE client = ${client} AND status IN ('received', 'error')

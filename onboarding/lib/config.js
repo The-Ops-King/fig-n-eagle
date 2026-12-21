@@ -42,6 +42,11 @@ export function validate(cfg) {
   const cc = cfg.ghl.closerCalendars;
   need(!cc || (Array.isArray(cc.groupIds || []) && Array.isArray(cc.names || [])), 'ghl.closerCalendars takes groupIds and names arrays');
   need(!cfg.alerts || /^[CG][A-Z0-9]+$/.test(cfg.alerts.slackChannel || ''), 'alerts.slackChannel must be a Slack channel id (C...)');
+  const mf = cfg.missingForms;
+  need(!mf || /^[CG][A-Z0-9]+$/.test(mf.slackChannel || ''), 'missingForms.slackChannel must be a Slack channel id (C...)');
+  need(!mf?.from || /^\d{4}-\d{2}-\d{2}$/.test(mf.from), 'missingForms.from must be a day (YYYY-MM-DD)');
+  need(!mf || mf.hour == null || (Number.isInteger(mf.hour) && mf.hour >= 0 && mf.hour <= 23), 'missingForms.hour must be 0-23');
+  need(!mf?.mention || /^[UW][A-Z0-9]+$/.test(mf.mention), 'missingForms.mention must be a Slack user id (U...)');
   need(Array.isArray(cfg.whop?.firstPaymentReasons) && cfg.whop.firstPaymentReasons.length, 'whop.firstPaymentReasons required');
 }
 

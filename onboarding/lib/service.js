@@ -7,6 +7,8 @@ import { paymentSettings } from './config.js';
 import { randomBytes } from 'node:crypto';
 import { makeToken } from './token.js';
 import { retryAlerts } from './alerts.js';
+import { missingFormsReport } from './missing.js';
+import { requestAgreement, retryAgreements } from './agreement.js';
 
 export const MAX_ATTEMPTS = 5;
 const HOUR = 3_600_000;
@@ -295,8 +297,8 @@ export class FormError extends Error {
   }
 }
 
-// Validates the closer's answers, writes them to the deal and moves it to "Won Pending Contract",
-// which starts the GHL workflow that sends the agreement.
+// Validates the closer's answers, writes them to the deal (moved to "Won Pending Contract") and the
+// contact, then calls the GHL workflow that sends the agreement (agreement.js).
 // paymentId 'new' = no payment on file: the closer enters the date, and the plan's first payment is
 // the amount collected; a payment row is created only once everything checks out.
 export async function submitForm(deps, paymentId, body) {
@@ -385,12 +387,16 @@ export async function submitForm(deps, paymentId, body) {
     customFields,
   });
 
-  // The second parent lives on the contact (Partner fields), where the onboarding invites read it.
-  if (hasPartner) {
+  // The contact carries what the agreement reads (its workflow starts from a webhook, which can't
+  // read deal fields): Payment Terms and Contract Value, overwriting any from an earlier purchase.
+  // The second parent lives there too (Partner fields), where the onboarding invites read it.
+  {
     const cf = cfg.ghl.contactFields || {};
     const contactFields = {};
-    for (const k of PARTNER_KEYS) { const id = cf[partnerField(k)]; if (id && partner[k]) contactFields[id] = partner[k]; }
-    await ghl.updateContact(body.contactId, { customFields: contactFields });
+    if (cf.paymentTerms) contactFields[cf.paymentTerms] = terms;
+    if (cf.contractValue) contactFields[cf.contractValue] = dollars(plan.totalCents);
+    if (hasPartner) for (const k of PARTNER_KEYS) { const id = cf[partnerField(k)]; if (id && partner[k]) contactFields[id] = partner[k]; }
+    if (Object.keys(contactFields).length) await ghl.updateContact(body.contactId, { customFields: contactFields });
   }
 
   const closerName = userName(users, closer.id);
@@ -412,12 +418,15 @@ export async function submitForm(deps, paymentId, body) {
     status: 'submitted', submitted_at: new Date(now(deps)).toISOString(), submission,
     contact_id: body.contactId, deal_id: deal.id, program_key: program.key, closer_user_id: closer.id,
   });
-  return { ok: true, paymentId, terms, warnings: plan.warnings };
+  // Last, once everything the agreement needs is saved in GHL. A failure here is retried by the cron.
+  const agreement = await requestAgreement(deps, paymentId);
+  return { ok: true, paymentId, terms, warnings: plan.warnings, agreement };
 }
 
 // ---------------------------------------------------------------- workflow 5: retries
 
-// Hourly: payments whose handling failed (GHL down, timeouts) are tried again.
+// Hourly: payments whose handling failed (GHL down, timeouts) are tried again, alerts that didn't post
+// are retried, and the end-of-day missing-forms list goes out (missing.js).
 export async function runCron(deps) {
   let retried = 0;
   for (const row of await deps.store.retryable(MAX_ATTEMPTS)) {
@@ -425,5 +434,8 @@ export async function runCron(deps) {
     retried++;
   }
   const alerts = deps.cfg.alerts ? await retryAlerts(deps) : 0;
-  return { retried, alerts };
+  const agreements = await retryAgreements(deps);
+  // Its own failure shouldn't stop the retries above; it tries again next hour.
+  const missingForms = await missingFormsReport(deps).catch((e) => { console.error('missing forms report failed', e); return `error: ${e.message}`; });
+  return { retried, alerts, agreements, missingForms };
 }
