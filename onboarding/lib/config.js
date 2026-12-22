@@ -11,6 +11,8 @@ export function loadConfig(client = process.env.ONBOARDING_CLIENT) {
   if (!/^[a-z0-9-]+$/.test(client)) throw new Error(`Invalid client name: ${client}`);
   if (cache.has(client)) return cache.get(client);
   const cfg = JSON.parse(readFileSync(path.join(dir, `${client}.json`), 'utf8'));
+  // Go-live is an env var (Vercel LAUNCHED_AT, then redeploy), so launching needs no code change.
+  if (process.env.LAUNCHED_AT) cfg.launchedAt = process.env.LAUNCHED_AT.trim();
   validate(cfg);
   cache.set(client, cfg);
   return cfg;

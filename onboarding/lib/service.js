@@ -36,6 +36,14 @@ const wonBefore = (cfg, deal, paidAt) => {
   const at = wonAt(cfg, deal);
   return Boolean(at && paidAt && Date.parse(at) < Date.parse(paidAt) - DAY);
 };
+// GHL keeps one Catalyst deal per contact, so a won deal can belong to another program: a client
+// won on one program who buys the other is a new sale. The program tag the form put on the contact
+// says which program the deal was won on; with no program tag (sold before the form) it is unknown
+// and the payment counts as a later one.
+const otherProgramOnly = (cfg, contact, program) => {
+  const tags = new Set((contact?.tags || []).map((t) => String(t).toLowerCase()));
+  return !tags.has(program.tag.toLowerCase()) && cfg.programs.some((p) => p.key !== program.key && tags.has(p.tag.toLowerCase()));
+};
 const shortDate = (iso) => new Date(iso).toISOString().slice(0, 10);
 const parseRaw = (row) => (typeof row.raw === 'string' ? JSON.parse(row.raw) : row.raw);
 // One signed team link opens the payment list; ?p= opens one payment's form (p=new: no payment on file).
@@ -152,7 +160,7 @@ export async function processPayment(deps, paymentId) {
 
     // Whop and GHL can label a balance or installment paid as its own checkout a one-time payment, so
     // the deal decides: already won before this payment means the sale was closed before.
-    if (deal && wonBefore(cfg, deal, payment.paidAt)) {
+    if (deal && wonBefore(cfg, deal, payment.paidAt) && !otherProgramOnly(cfg, contact, program)) {
       await store.update(paymentId, { status: 'ignored', program_key: program.key, contact_id: contact.id, deal_id: deal.id,
         reason: `Later payment: the deal was already won on ${shortDate(wonAt(cfg, deal))}` });
       return { ignored: true };

@@ -308,6 +308,12 @@ test('a payment after the deal was already won is a later payment, not a new sal
   // Marked Won on the call a few hours before the client paid: still the first payment.
   const sameDay = setup({ ghl: fakeGhl({ deals: [{ id: 'd1', contactId: 'c1', pipelineId: 'sales', status: 'open', pipelineStageId: 'won', lastStageChangeAt: '2026-12-15T10:00:00Z', assignedTo: 'vince', customFields: [] }] }) });
   assert.equal((await sameDay.receive()).open, true);
+
+  // Won on the other program (its tag is on the contact from that form): buying this one is a new sale.
+  const cross = setup({ ghl: fakeGhl({
+    contacts: [{ id: 'c1', firstName: 'Jane', lastName: 'Doe', email: 'jane@example.com', tags: ['program-capability'] }],
+    deals: [{ id: 'd1', contactId: 'c1', pipelineId: 'sales', status: 'won', lastStatusChangeAt: '2026-10-15T18:51:00Z', assignedTo: 'vince', customFields: [] }] }) });
+  assert.equal((await cross.receive()).open, true);
 });
 
 test('launch wipe: payments from before launchedAt never get a form and waiting ones are closed', async () => {
