@@ -16,6 +16,27 @@ const HOUR = 3_600_000;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const now = (deps) => (deps.now ? deps.now() : Date.now());
+const DAY = 24 * HOUR;
+
+// Payments before the closer form went live (config launchedAt) never get a form: those sales were
+// handled by hand. Everything still waiting from before then is closed at launch.
+export const PRE_LAUNCH = 'Paid before the closer form went live';
+const beforeLaunch = (cfg, iso) => Boolean(cfg.launchedAt && iso && Date.parse(iso) < Date.parse(cfg.launchedAt));
+
+// When the deal was won: status Won, or moved to the Won stage by hand. A payment more than a day after
+// that is a later payment on a sale already closed (a balance, an installment paid as a new checkout),
+// not a new sale. The day of slack covers a deal marked Won on the call just before the client paid.
+export function wonAt(cfg, deal) {
+  if (!deal) return null;
+  if (deal.status === 'won') return deal.lastStatusChangeAt || null;
+  if (deal.pipelineStageId === cfg.ghl.stages.won) return deal.lastStageChangeAt || null;
+  return null;
+}
+const wonBefore = (cfg, deal, paidAt) => {
+  const at = wonAt(cfg, deal);
+  return Boolean(at && paidAt && Date.parse(at) < Date.parse(paidAt) - DAY);
+};
+const shortDate = (iso) => new Date(iso).toISOString().slice(0, 10);
 const parseRaw = (row) => (typeof row.raw === 'string' ? JSON.parse(row.raw) : row.raw);
 // One signed team link opens the payment list; ?p= opens one payment's form (p=new: no payment on file).
 export const TEAM = 'team';
@@ -102,6 +123,10 @@ export async function processPayment(deps, paymentId) {
   await store.update(paymentId, { attempts });
   try {
     const payment = normalizePayment(parseRaw(row));
+    if (beforeLaunch(cfg, payment.paidAt || row.received_at)) {
+      await store.update(paymentId, { status: 'closed', reason: PRE_LAUNCH });
+      return { closed: true };
+    }
     if (!isFirstPayment(payment, cfg.whop.firstPaymentReasons)) {
       await store.update(paymentId, { status: 'ignored', reason: `Not a first payment (billing_reason ${payment.billingReason || 'missing'})` });
       return { ignored: true };
@@ -124,6 +149,14 @@ export async function processPayment(deps, paymentId) {
     else if (!contact) reason = `No GHL contact with the email ${payment.email}`;
     else if (!deals.length) reason = 'The contact has no open or won deal in the Catalyst Pipeline';
     else if (deals.length > 1) reason = `The contact has ${deals.length} live deals in the Catalyst Pipeline`;
+
+    // Whop and GHL can label a balance or installment paid as its own checkout a one-time payment, so
+    // the deal decides: already won before this payment means the sale was closed before.
+    if (deal && wonBefore(cfg, deal, payment.paidAt)) {
+      await store.update(paymentId, { status: 'ignored', program_key: program.key, contact_id: contact.id, deal_id: deal.id,
+        reason: `Later payment: the deal was already won on ${shortDate(wonAt(cfg, deal))}` });
+      return { ignored: true };
+    }
 
     // One form per client and program: a deposit in GHL and the balance in Whop (or the other way round) share it.
     if (contact) {
@@ -217,7 +250,8 @@ export async function homeState(deps, { days = 30 } = {}) {
   };
   const byPaid = (a, b) => Date.parse(b.paidAt || 0) - Date.parse(a.paidAt || 0);
   return {
-    open: rows.filter((r) => ['received', 'error', 'open'].includes(r.status)).map(view).sort(byPaid),
+    // Pre-launch rows are hidden right away; the hourly cron then closes them for good.
+    open: rows.filter((r) => ['received', 'error', 'open'].includes(r.status) && !beforeLaunch(cfg, r.paid_at || r.received_at)).map(view).sort(byPaid),
     done: rows.filter((r) => r.status === 'submitted').map(view).sort((a, b) => Date.parse(b.submittedAt) - Date.parse(a.submittedAt)).slice(0, 10),
   };
 }
@@ -444,6 +478,8 @@ export async function submitForm(deps, paymentId, body) {
 // Hourly: payments whose handling failed (GHL down, timeouts) are tried again, alerts that didn't post
 // are retried, and the end-of-day missing-forms list goes out (missing.js).
 export async function runCron(deps) {
+  // The launch wipe: forms still waiting from before launchedAt are closed, so nothing asks for them again.
+  const closed = deps.cfg.launchedAt ? await deps.store.closeBefore(deps.cfg.launchedAt, PRE_LAUNCH) : 0;
   // GHL checkout payments a webhook ping missed (ghlpay.js). A GHL outage shouldn't stop the rest.
   const ghlPayments = await sweepGhlPayments(deps).catch((e) => { console.error('GHL payment sweep failed', e); return `error: ${e.message}`; });
   let retried = 0;
@@ -455,5 +491,5 @@ export async function runCron(deps) {
   const agreements = await retryAgreements(deps);
   // Its own failure shouldn't stop the retries above; it tries again next hour.
   const missingForms = await missingFormsReport(deps).catch((e) => { console.error('missing forms report failed', e); return `error: ${e.message}`; });
-  return { ghlPayments, retried, alerts, agreements, missingForms };
+  return { closed, ghlPayments, retried, alerts, agreements, missingForms };
 }

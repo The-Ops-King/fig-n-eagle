@@ -292,3 +292,36 @@ test('a checkout-only program needs a closer call before the payment to get a fo
   assert.equal(rb.status, 'open');
   assert.equal(rb.closer_user_id, 'kasia');
 });
+
+test('a payment after the deal was already won is a later payment, not a new sale', async () => {
+  // Won (status) in October, paid again in December: a balance or installment paid as a new checkout.
+  const won = setup({ ghl: fakeGhl({ deals: [{ id: 'd1', contactId: 'c1', pipelineId: 'sales', status: 'won', lastStatusChangeAt: '2026-10-15T18:51:00Z', customFields: [] }] }) });
+  assert.equal((await won.receive()).ignored, true);
+  const row = await won.store.get('pay_1');
+  assert.equal(row.status, 'ignored');
+  assert.match(row.reason, /Later payment: the deal was already won on 2026-10-15/);
+
+  // Moved to the Won stage by hand six days before (status left open): same thing.
+  const stage = setup({ ghl: fakeGhl({ deals: [{ id: 'd1', contactId: 'c1', pipelineId: 'sales', status: 'open', pipelineStageId: 'won', lastStageChangeAt: '2026-12-09T18:42:00Z', customFields: [] }] }) });
+  assert.equal((await stage.receive()).ignored, true);
+
+  // Marked Won on the call a few hours before the client paid: still the first payment.
+  const sameDay = setup({ ghl: fakeGhl({ deals: [{ id: 'd1', contactId: 'c1', pipelineId: 'sales', status: 'open', pipelineStageId: 'won', lastStageChangeAt: '2026-12-15T10:00:00Z', assignedTo: 'vince', customFields: [] }] }) });
+  assert.equal((await sameDay.receive()).open, true);
+});
+
+test('launch wipe: payments from before launchedAt never get a form and waiting ones are closed', async () => {
+  const cfg = testConfig({ launchedAt: '2026-12-15T15:00:00Z' });
+  const { deps, store, receive } = setup({ cfg });
+  // Waiting from before launch (received while launchedAt wasn't set yet).
+  store.rows.set('old', { id: 'old', status: 'open', paid_at: '2026-12-14T15:00:00Z', received_at: '2026-12-14T15:00:00Z', raw: JSON.stringify(paymentEvent({ id: 'old' })), attempts: 0 });
+  // Hidden from the list right away, before the cron runs.
+  assert.deepEqual((await homeState(deps)).open.map((r) => r.id), []);
+  // A pre-launch payment that arrives now (GHL sweep, late Whop delivery) is closed, not opened.
+  assert.equal((await receive(paymentEvent({ id: 'pay_1', paid_at: '2026-12-15T14:00:00Z' }))).closed, true);
+  // The cron closes the waiting one for good, and the closed rows don't block a new form for the client.
+  assert.equal((await runCron({ ...deps, slack: { async post() {} } })).closed, 1);
+  assert.equal((await store.get('old')).status, 'closed');
+  const fresh = await receive(paymentEvent({ id: 'pay_2', paid_at: '2026-12-15T16:00:00Z' }));
+  assert.equal(fresh.open, true);
+});

@@ -1,7 +1,7 @@
 // End-of-day list of closer forms still missing, posted once a day in Slack (config missingForms).
 // Only first payments of new clients get a form, so renewals and later payments never show up here.
 // A client stays on the list every day until their form is submitted. Nothing is posted on a day with
-// nothing missing. Payments before missingForms.from (the launch day) never count.
+// nothing missing. Off until the form goes live (launchedAt); payments before it never count.
 
 const parts = (ms, timeZone) => Object.fromEntries(new Intl.DateTimeFormat('en-US', {
   timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23',
@@ -58,13 +58,13 @@ export function missingText(cfg, list, { users = [], nowMs }) {
 export async function missingFormsReport(deps) {
   const { cfg, store } = deps;
   const mf = cfg.missingForms;
-  if (!mf?.from) return 'off';
+  if (!mf || !cfg.launchedAt) return 'off';
   const nowMs = deps.now ? deps.now() : Date.now();
   const { day, hour } = localNow(nowMs, cfg.timezone);
   if (hour < (mf.hour ?? 17)) return 'not yet';
   if (!(await store.claimDaily('missing_forms', day))) return 'already sent';
   try {
-    const list = missingList(await store.openForms(mf.from, cfg.timezone));
+    const list = missingList(await store.openForms(cfg.launchedAt));
     if (!list.length) return 'none missing';
     const users = await deps.ghl.users().catch((e) => { console.error('users failed', e); return []; });
     await deps.slack.post({ channel: mf.slackChannel, text: missingText(cfg, list, { users, nowMs }) });

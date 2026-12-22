@@ -7,12 +7,12 @@ import { testConfig, fakeGhl, memoryStore } from './fakes.js';
 // 2026-12-21 22:05 UTC = 5:05 PM in New York.
 const FIVE_PM = Date.parse('2026-12-21T22:05:00Z');
 
-function setup({ from = '2026-12-15', failTimes = 0, rows = [] } = {}) {
+function setup({ from = '2026-12-15T05:00:00Z', failTimes = 0, rows = [] } = {}) {
   const store = memoryStore();
   for (const r of rows) store.rows.set(r.id, { attempts: 0, received_at: r.paid_at, ...r });
   const posts = [];
   const slack = { async post(m) { if (failTimes-- > 0) throw new Error('not_in_channel'); posts.push(m); return 'ts'; } };
-  const cfg = testConfig({ missingForms: { slackChannel: 'C0DATA', hour: 17, mention: 'U0DAVID', ...(from ? { from } : {}) } });
+  const cfg = testConfig({ missingForms: { slackChannel: 'C0DATA', hour: 17, mention: 'U0DAVID' }, ...(from ? { launchedAt: from } : {}) });
   const ghl = fakeGhl({ users: [{ id: 'sandy', name: 'Sandy Kim' }] });
   return { deps: { cfg, store, slack, ghl, now: () => FIVE_PM }, store, posts };
 }

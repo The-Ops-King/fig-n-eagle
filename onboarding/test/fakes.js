@@ -96,7 +96,14 @@ export function memoryStore() {
     async releaseAlertThread(key) { if (!this.threads.get(key)?.ts) this.threads.delete(key); },
     daily: new Set(),
     async agreementsToRetry() { return [...rows.values()].filter((r) => r.status === 'submitted' && !r.agreement_requested_at); },
-    async openForms(fromDay) { return [...rows.values()].filter((r) => ['error', 'open'].includes(r.status) && (r.paid_at || r.received_at) >= fromDay); },
+    async openForms(since) { return [...rows.values()].filter((r) => ['error', 'open'].includes(r.status) && Date.parse(r.paid_at || r.received_at) >= Date.parse(since)); },
+    async closeBefore(before, reason) {
+      let n = 0;
+      for (const r of rows.values()) {
+        if (['received', 'error', 'open'].includes(r.status) && Date.parse(r.paid_at || r.received_at) < Date.parse(before)) { Object.assign(r, { status: 'closed', reason }); n++; }
+      }
+      return n;
+    },
     async claimDaily(kind, day) { const k = `${kind}:${day}`; if (this.daily.has(k)) return false; this.daily.add(k); return true; },
     async releaseDaily(kind, day) { this.daily.delete(`${kind}:${day}`); },
     async retryable(max) { return [...rows.values()].filter((r) => ['received', 'error'].includes(r.status) && r.attempts < max); },

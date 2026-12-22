@@ -49,6 +49,7 @@
   "alerts": {
     "slackChannel": "C0CRC1ASF2T"
   },
+  "launchedAt": "2026-12-22T18:30:00Z",
   "missingForms": {
     "slackChannel": "C0APRE6B1PC",
     "hour": 17,

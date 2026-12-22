@@ -45,9 +45,11 @@ export function validate(cfg) {
   for (const c of cfg.ghl.checkouts || []) {
     need(/^\/[\w-]/.test(c.path || '') && cfg.programs.some((p) => p.key === c.program), `ghl.checkouts entry needs a /path and a program key: ${JSON.stringify(c)}`);
   }
+  need(cfg.launchedAt == null || (/^\d{4}-\d{2}-\d{2}T/.test(cfg.launchedAt) && Number.isFinite(Date.parse(cfg.launchedAt))),
+    'launchedAt must be an ISO date and time (2026-12-22T18:00:00Z)');
   const mf = cfg.missingForms;
   need(!mf || /^[CG][A-Z0-9]+$/.test(mf.slackChannel || ''), 'missingForms.slackChannel must be a Slack channel id (C...)');
-  need(!mf?.from || /^\d{4}-\d{2}-\d{2}$/.test(mf.from), 'missingForms.from must be a day (YYYY-MM-DD)');
+  need(!mf?.from, 'missingForms.from was replaced by launchedAt');
   need(!mf || mf.hour == null || (Number.isInteger(mf.hour) && mf.hour >= 0 && mf.hour <= 23), 'missingForms.hour must be 0-23');
   need(!mf?.mention || /^[UW][A-Z0-9]+$/.test(mf.mention), 'missingForms.mention must be a Slack user id (U...)');
   need(Array.isArray(cfg.whop?.firstPaymentReasons) && cfg.whop.firstPaymentReasons.length, 'whop.firstPaymentReasons required');

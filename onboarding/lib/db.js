@@ -115,12 +115,19 @@ export function neonStore(client) {
     async releaseAlertThread(key) {
       await q`DELETE FROM alert_threads WHERE client = ${client} AND thread_key = ${key} AND ts IS NULL`;
     },
-    // First payments still waiting on their closer form (open, or failed and needing a look), paid on or
-    // after a local day (YYYY-MM-DD). Rows still being processed are left out: they may be renewals.
-    async openForms(fromDay, timeZone) {
+    // First payments still waiting on their closer form (open, or failed and needing a look), paid at or
+    // after an ISO time. Rows still being processed are left out: they may be renewals.
+    async openForms(since) {
       return q`SELECT * FROM payments WHERE client = ${client} AND status IN ('error', 'open')
-        AND COALESCE(paid_at, received_at) >= (${fromDay}::date::timestamp AT TIME ZONE ${timeZone})
+        AND COALESCE(paid_at, received_at) >= ${since}::timestamptz
         ORDER BY COALESCE(paid_at, received_at)`;
+    },
+    // Closes every form still waiting that was paid before an ISO time (the launch wipe). Returns how many.
+    async closeBefore(before, reason) {
+      const rows = await q`UPDATE payments SET status = 'closed', reason = ${reason}
+        WHERE client = ${client} AND status IN ('received', 'error', 'open')
+        AND COALESCE(paid_at, received_at) < ${before}::timestamptz RETURNING id`;
+      return rows.length;
     },
     // true for the first caller on a day: one daily post per kind.
     async claimDaily(kind, day) {
