@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS payments (
   email             TEXT,
   name              TEXT,
   paid_at           TIMESTAMPTZ,
-  -- received | ignored | duplicate | open | submitted | error
+  -- received | ignored | duplicate | open | submitted | error | closed (paid before launch)
   status            TEXT        NOT NULL DEFAULT 'received',
   reason            TEXT,                                -- why ignored / what couldn't be matched
   attempts          INT         NOT NULL DEFAULT 0,
