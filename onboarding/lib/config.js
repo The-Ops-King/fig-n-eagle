@@ -43,7 +43,7 @@ export function validate(cfg) {
   need(!pay.planInterval || (cfg.intervals || []).includes(pay.planInterval), 'payment.planInterval must be one of intervals');
   const cc = cfg.ghl.closerCalendars;
   need(!cc || (Array.isArray(cc.groupIds || []) && Array.isArray(cc.names || [])), 'ghl.closerCalendars takes groupIds and names arrays');
-  need(!cfg.alerts || /^[CG][A-Z0-9]+$/.test(cfg.alerts.slackChannel || ''), 'alerts.slackChannel must be a Slack channel id (C...)');
+  validateAlerts(cfg, need);
   for (const c of cfg.ghl.checkouts || []) {
     need(/^\/[\w-]/.test(c.path || '') && cfg.programs.some((p) => p.key === c.program), `ghl.checkouts entry needs a /path and a program key: ${JSON.stringify(c)}`);
   }
@@ -55,6 +55,27 @@ export function validate(cfg) {
   need(!mf || mf.hour == null || (Number.isInteger(mf.hour) && mf.hour >= 0 && mf.hour <= 23), 'missingForms.hour must be 0-23');
   need(!mf?.mention || /^[UW][A-Z0-9]+$/.test(mf.mention), 'missingForms.mention must be a Slack user id (U...)');
   need(Array.isArray(cfg.whop?.firstPaymentReasons) && cfg.whop.firstPaymentReasons.length, 'whop.firstPaymentReasons required');
+}
+
+const CHANNEL = /^[CG][A-Z0-9]+$/;
+
+// alerts: this client's channels, plus other businesses whose Whop accounts send alerts here.
+function validateAlerts(cfg, need) {
+  const a = cfg.alerts;
+  if (!a) return;
+  need(a.slackChannel == null, 'alerts.slackChannel was replaced by alerts.slackChannels (a list)');
+  const channels = (list, where) => need(Array.isArray(list) && list.length && list.every((c) => CHANNEL.test(c)) && new Set(list).size === list.length,
+    `${where}.slackChannels must be a list of different Slack channel ids (C...)`);
+  channels(a.slackChannels, 'alerts');
+  const keys = new Set([cfg.client]);
+  for (const b of a.businesses || []) {
+    need(/^[a-z0-9-]+$/.test(b.key || '') && !keys.has(b.key), `alerts.businesses: key must be lowercase-with-dashes and unique (not the client): ${b.key}`);
+    keys.add(b.key);
+    need(b.name, `alerts.businesses ${b.key}: name required (shown on every alert)`);
+    need(/^[A-Z][A-Z0-9_]*$/.test(b.webhookSecretEnv || '') && b.webhookSecretEnv !== cfg.whop?.webhookSecretEnv,
+      `alerts.businesses ${b.key}: webhookSecretEnv must be its own env var name`);
+    channels(b.slackChannels, `alerts.businesses ${b.key}`);
+  }
 }
 
 // The settings paymentOptions() in terms.js takes (amounts in cents).

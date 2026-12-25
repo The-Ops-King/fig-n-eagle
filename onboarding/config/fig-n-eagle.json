@@ -47,7 +47,8 @@
     }
   },
   "alerts": {
-    "slackChannel": "C0CRC1ASF2T"
+    "slackChannels": ["C0CRC1ASF2T"],
+    "businesses": []
   },
   "missingForms": {
     "slackChannel": "C0APRE6B1PC",

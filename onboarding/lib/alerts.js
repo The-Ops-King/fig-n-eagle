@@ -3,6 +3,9 @@
 // center case) on a payment posts a new message in the alerts channel, and everything after it on
 // that payment (status changes, the dispute that follows an alert, refunds) replies in its thread.
 // A refund with no thread yet (the team refunding on its own) doesn't post.
+// Several businesses can send alerts: this client's own Whop account (api/whop/webhook) and the
+// other businesses in alerts.businesses (api/whop/alerts?business=<key>). Each business has its own
+// channels, and every new thread names the business. A business with two channels gets a thread in each.
 import { cents, isoTime, normalizePayment } from './whop.js';
 
 export const ALERT_EVENTS = new Set([
@@ -48,6 +51,24 @@ export function normalizeAlert(event) {
 // Threads are per payment, so an alert, its dispute and the refund land together.
 export const threadKey = (a) => a.paymentId || a.id;
 
+// Every business whose Whop alerts this app posts. The client's own account comes first; its events
+// are stored under the client, each other business's under its key.
+export function alertSources(cfg) {
+  const a = cfg.alerts;
+  if (!a) return [];
+  return [
+    { key: cfg.client, name: a.name || cfg.displayName || null, channels: a.slackChannels, secretEnv: cfg.whop.webhookSecretEnv, own: true },
+    ...(a.businesses || []).map((b) => ({ key: b.key, name: b.name, channels: b.slackChannels, secretEnv: b.webhookSecretEnv, own: false })),
+  ];
+}
+
+// The deps for one business: its own store (events and threads) and channels.
+export function sourceDeps(deps, source) {
+  return { ...deps, source, store: source.own ? deps.store : deps.storeFor(source.key) };
+}
+
+const sourceOf = (deps) => deps.source || alertSources(deps.cfg)[0];
+
 const ALERT_TYPE = {
   early_fraud_warning: 'Early fraud warning',
   dispute_alert: 'Dispute alert',
@@ -69,6 +90,7 @@ const line = (...parts) => parts.filter(Boolean).join(' · ');
 
 // What we know about the payment from our own records (every payment.succeeded is stored).
 export async function paymentInfo(deps, paymentId) {
+  if (deps.source && !deps.source.own) return {};
   const row = paymentId ? await deps.store.get(paymentId).catch(() => null) : null;
   if (!row) return {};
   const raw = typeof row.raw === 'string' ? JSON.parse(row.raw) : row.raw;
@@ -91,8 +113,10 @@ function details(a, info, tz) {
   ].filter(Boolean).join('\n');
 }
 
-export function rootText(a, info, tz) {
-  return `*New ${title(a).toLowerCase()}* ${money(a.amountCents, a.currency) || ''}`.trim() + `\n${details(a, info, tz)}`;
+// name: the business, so a channel shared by several businesses shows whose alert it is.
+export function rootText(a, info, tz, name = null) {
+  const head = `${name ? `${esc(name)}: ` : ''}New ${title(a).toLowerCase()}`;
+  return `*${head}* ${money(a.amountCents, a.currency) || ''}`.trim() + `\n${details(a, info, tz)}`;
 }
 
 // Statuses where the team has to respond (the due date matters).
@@ -114,78 +138,115 @@ export function replyText(a, info, tz) {
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// The payment's thread once its first message is posted. Waits up to ~10 s when another event on
-// the same payment is posting that message right now.
-async function postedThread(deps, key) {
-  let thread = await deps.store.alertThread(key);
+// A payment's thread in one channel. Threads started before a business could have two channels
+// are stored under the bare payment key and still count for the channel they are in.
+async function findThread(store, key, channel) {
+  const thread = await store.alertThread(`${key}@${channel}`);
+  if (thread) return thread;
+  const legacy = await store.alertThread(key);
+  return legacy?.channel === channel ? legacy : null;
+}
+
+// The payment's thread in a channel once its first message is posted. Waits up to ~10 s when another
+// event on the same payment is posting that message right now.
+async function postedThread(deps, key, channel) {
+  let thread = await findThread(deps.store, key, channel);
   for (let i = 0; thread && !thread.ts && i < 10; i++) {
     await wait(deps.pollMs ?? 1000);
-    thread = await deps.store.alertThread(key);
+    thread = await findThread(deps.store, key, channel);
   }
   return thread?.ts ? thread : null;
 }
 
-// Posts one stored event. Status: posted | skipped | error (retried by the hourly cron).
+// Posts one event in one channel. Returns the message ts, or null when it doesn't post there.
+async function postIn(deps, a, info, channel) {
+  const { store, slack } = deps;
+  const tz = deps.cfg.timezone;
+  const key = threadKey(a);
+  const claimKey = `${key}@${channel}`;
+  let thread = await postedThread(deps, key, channel);
+  if (!thread && a.kind === 'refund') return null;
+  if (!thread && (await store.claimAlertThread(claimKey, channel))) {
+    try {
+      const ts = await slack.post({ channel, text: rootText(a, info, tz, sourceOf(deps).name) });
+      await store.setAlertThreadTs(claimKey, ts);
+      return ts;
+    } catch (e) {
+      await store.releaseAlertThread(claimKey);
+      throw e;
+    }
+  }
+  // Another event claimed the thread first: reply under it once it is posted.
+  thread ??= await postedThread(deps, key, channel);
+  if (!thread) throw new Error(`the first message for ${key} in ${channel} isn't posted yet`);
+  return slack.post({ channel, text: replyText(a, info, tz), threadTs: thread.ts });
+}
+
+// Posts one stored event in each of its business's channels. Status: posted | skipped | error
+// (retried by the hourly cron). A channel it already went to is not posted again on a retry.
 export async function processAlert(deps, eventId) {
-  const { store, cfg, slack } = deps;
+  const { store } = deps;
   const row = await store.alertEvent(eventId);
   if (!row || ['posted', 'skipped'].includes(row.status)) return row?.status || null;
   const a = normalizeAlert(typeof row.raw === 'string' ? JSON.parse(row.raw) : row.raw);
-  const key = threadKey(a);
-  const tz = cfg.timezone;
-  try {
-    let thread = await postedThread(deps, key);
-    if (!thread && a.kind === 'refund') {
-      await store.updateAlertEvent(eventId, { status: 'skipped', error: null });
-      return 'skipped';
+  let info;
+  let posted = false;
+  let failure = null;
+  for (const channel of sourceOf(deps).channels) {
+    try {
+      const done = await store.alertPost(eventId, channel);
+      if (done) { posted ||= Boolean(done.ts); continue; }
+      info ??= await paymentInfo(deps, a.paymentId);
+      const ts = await postIn(deps, a, info, channel);
+      await store.markAlertPost(eventId, channel, ts);
+      posted ||= Boolean(ts);
+    } catch (e) {
+      failure ??= e;
     }
-    const info = await paymentInfo(deps, a.paymentId);
-    if (!thread && (await store.claimAlertThread(key, cfg.alerts.slackChannel))) {
-      try {
-        const ts = await slack.post({ channel: cfg.alerts.slackChannel, text: rootText(a, info, tz) });
-        await store.setAlertThreadTs(key, ts);
-      } catch (e) {
-        await store.releaseAlertThread(key);
-        throw e;
-      }
-    } else {
-      // Another event claimed the thread first: reply under it once it is posted.
-      thread ??= await postedThread(deps, key);
-      if (!thread) throw new Error(`the first message for ${key} isn't posted yet`);
-      await slack.post({ channel: thread.channel, text: replyText(a, info, tz), threadTs: thread.ts });
-    }
-    await store.updateAlertEvent(eventId, { status: 'posted', error: null });
-    return 'posted';
-  } catch (e) {
-    await store.updateAlertEvent(eventId, { status: 'error', error: String(e.message || e).slice(0, 500), attempts: (row.attempts || 0) + 1 });
-    throw e;
   }
+  if (failure) {
+    await store.updateAlertEvent(eventId, { status: 'error', error: String(failure.message || failure).slice(0, 500), attempts: (row.attempts || 0) + 1 });
+    throw failure;
+  }
+  const status = posted ? 'posted' : 'skipped';
+  await store.updateAlertEvent(eventId, { status, error: null });
+  return status;
 }
 
-// Hourly: events whose post failed, oldest first so threads start with the first event.
+// Hourly, for every business: events whose post failed, oldest first so threads start with the first event.
 export async function retryAlerts(deps) {
   let retried = 0;
-  for (const row of await deps.store.retryableAlerts(ALERT_MAX_ATTEMPTS)) {
-    await processAlert(deps, row.id).catch((e) => console.error(e));
-    retried++;
+  for (const source of alertSources(deps.cfg)) {
+    const d = sourceDeps(deps, source);
+    for (const row of await d.store.retryableAlerts(ALERT_MAX_ATTEMPTS)) {
+      await processAlert(d, row.id).catch((e) => console.error(e));
+      retried++;
+    }
   }
   return retried;
 }
 
 // A sample thread (refund request, then its update) posted by the real bot, to show the channel
-// what alerts look like and that Slack is wired up. Example data only; nothing is stored.
-export async function sendTestAlert(deps) {
+// what alerts look like and that Slack is wired up. Example data only; nothing is stored. Goes to each
+// of the business's channels, or only to `channel` when it is one of them. Returns { channel: ts }.
+export async function sendTestAlert(deps, channel = null) {
   const { cfg, slack } = deps;
-  const channel = cfg.alerts.slackChannel;
+  const source = sourceOf(deps);
+  const channels = channel ? source.channels.filter((c) => c === channel) : source.channels;
+  if (!channels.length) throw new Error(`${channel} isn't one of ${source.name || source.key}'s alert channels`);
   const tz = cfg.timezone;
   const due = new Date(Date.now() + 3 * 86_400_000).toISOString();
   const data = { id: 'reso_example', amount: 3500, currency: 'usd', reason: 'product_unacceptable', status: 'awaiting_merchant',
     response_due_at: due, payment: { id: 'pay_example' }, buyer: { name: 'Jane Example', email: 'jane@example.com' } };
-  const info = { product: cfg.programs[0]?.name, paidCents: 350000, paidAt: new Date(Date.now() - 5 * 86_400_000).toISOString() };
+  const info = !source.own ? {} : { product: cfg.programs[0]?.name, paidCents: 350000, paidAt: new Date(Date.now() - 5 * 86_400_000).toISOString() };
   const created = normalizeAlert({ type: 'resolution_center_case.created', data });
   const updated = normalizeAlert({ type: 'resolution_center_case.updated', data: { ...data, status: 'under_review' }, previous_attributes: { status: 'awaiting_merchant' } });
   const note = '_Test alert with example data. No action needed._';
-  const ts = await slack.post({ channel, text: `${note}\n${rootText(created, info, tz)}` });
-  await slack.post({ channel, threadTs: ts, text: `${note}\n${replyText(updated, info, tz)}` });
-  return ts;
+  const posted = {};
+  for (const c of channels) {
+    const ts = await slack.post({ channel: c, text: `${note}\n${rootText(created, info, tz, source.name)}` });
+    await slack.post({ channel: c, threadTs: ts, text: `${note}\n${replyText(updated, info, tz)}` });
+    posted[c] = ts;
+  }
+  return posted;
 }
