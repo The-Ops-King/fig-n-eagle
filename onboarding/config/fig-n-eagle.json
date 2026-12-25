@@ -47,8 +47,12 @@
     }
   },
   "alerts": {
-    "slackChannels": ["C0CRC1ASF2T"],
-    "businesses": []
+    "slackChannels": ["C0CRC1ASF2T", "C0CSFLB4MJB"],
+    "businesses": [
+      { "key": "sovereign-man", "name": "Sovereign Man", "webhookSecretEnv": "WHOP_WEBHOOK_SECRET_SOVEREIGN_MAN", "slackChannels": ["C0CSFLB4MJB"] },
+      { "key": "jerremy", "name": "Jerremy Newsome", "webhookSecretEnv": "WHOP_WEBHOOK_SECRET_JERREMY", "slackChannels": ["C0CSFLB4MJB"] },
+      { "key": "fifth-avenue", "name": "5th Avenue Media", "webhookSecretEnv": "WHOP_WEBHOOK_SECRET_FIFTH_AVENUE", "slackChannels": ["C0CSFLB4MJB"] }
+    ]
   },
   "missingForms": {
     "slackChannel": "C0APRE6B1PC",
