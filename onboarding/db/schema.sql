@@ -47,11 +47,22 @@ CREATE INDEX IF NOT EXISTS alert_events_retry ON alert_events (client, status) W
 -- The Slack message that started each payment's alert thread. ts is null while it is being posted.
 CREATE TABLE IF NOT EXISTS alert_threads (
   client      TEXT        NOT NULL,
-  thread_key  TEXT        NOT NULL,                      -- Whop payment id (or the object id when there is none)
+  thread_key  TEXT        NOT NULL,                      -- <Whop payment id>@<channel> (older rows: the payment id alone)
   channel     TEXT        NOT NULL,
   ts          TEXT,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (client, thread_key)
+);
+
+-- Where each alert event went: one row per event and channel, so a retry skips channels already done.
+-- ts is the Slack message, null when the event didn't post there (a refund with no thread in it).
+CREATE TABLE IF NOT EXISTS alert_posts (
+  client      TEXT        NOT NULL,
+  event_id    TEXT        NOT NULL,
+  channel     TEXT        NOT NULL,
+  ts          TEXT,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (client, event_id, channel)
 );
 
 -- Once-a-day posts (missing.js): a row means that day's post is done or under way.

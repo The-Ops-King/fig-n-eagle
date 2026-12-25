@@ -115,6 +115,15 @@ export function neonStore(client) {
     async releaseAlertThread(key) {
       await q`DELETE FROM alert_threads WHERE client = ${client} AND thread_key = ${key} AND ts IS NULL`;
     },
+    // The event's post in a channel, or null when it hasn't gone there yet.
+    async alertPost(eventId, channel) {
+      const rows = await q`SELECT * FROM alert_posts WHERE client = ${client} AND event_id = ${eventId} AND channel = ${channel}`;
+      return rows[0] || null;
+    },
+    async markAlertPost(eventId, channel, ts) {
+      await q`INSERT INTO alert_posts (client, event_id, channel, ts) VALUES (${client}, ${eventId}, ${channel}, ${ts})
+        ON CONFLICT (client, event_id, channel) DO NOTHING`;
+    },
     // First payments still waiting on their closer form (open, or failed and needing a look), paid at or
     // after an ISO time. Rows still being processed are left out: they may be renewals.
     async openForms(since) {
