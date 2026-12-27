@@ -884,7 +884,7 @@ export async function insights(cfg, team, days = 7, now = Date.now()) {
 // ---------- coverage exceptions (/hotswap dates) ----------
 
 const describeCoverage = (dc) => {
-  if (!dc.hours.length) return 'Off';
+  if (!dc.hours.length) return dc.holiday ? `Off (${dc.holiday})` : 'Off';
   const range = `${hourLabel(dc.hours[0])}–${hourLabel(dc.hours[dc.hours.length - 1] + 1)}`;
   return dc.source === 'default' ? `Normal (${range})` : range;
 };
@@ -915,7 +915,10 @@ export async function setCoverage(cfg, ctx, { day, scope, mode, firstHour, lastH
 
   const what = mode === 'normal' ? 'normal coverage' : mode === 'off' ? 'no coverage' : `${hourLabel(firstHour)}–${hourLabel(lastHour + 1)} ET`;
   const when = kind === 'date' ? formatDay(day) : `every ${['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][weekdayOf(day)]}`;
-  return { ok: true, message: `Saved: ${when} → ${what}.${affected.length ? ' Updated the roster.' : ''}${errors.length ? `\nProblems: ${errors.join('; ')}` : ''}` };
+  // "Normal" on a holiday still means off: say so, and how to open it.
+  const holiday = kind === 'date' && mode === 'normal' ? dayCoverage(cfg, day, [], weekdayOf(day)).holiday : null;
+  const note = holiday ? ` It's ${holiday}, so there's still no on-call that day. To cover it, set custom hours for the date.` : '';
+  return { ok: true, message: `Saved: ${when} → ${what}.${note}${affected.length ? ' Updated the roster.' : ''}${errors.length ? `\nProblems: ${errors.join('; ')}` : ''}` };
 }
 
 // Cancel on-call hours that are no longer covered, drop their cover requests, refill new hours.

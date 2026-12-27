@@ -64,13 +64,14 @@ Manager commands work for `slack.manager` and anyone in `slack.admins`. Only the
 | `/hotswap insights [days]` | manager | last 7 (or N) days: % of hours fully covered and which hours run short; swaps requested/claimed/never claimed, median time to claim; who hands off, takes, picks up and releases the most |
 | `/hotswap reset` → `/hotswap reset confirm` | manager, **test setup only** | wipes test on-call appointments, all appointments on the test calendars (±14 days), the app's tracked Slack messages and pending alerts, and logged activity. Keeps dates rules and pool changes. Refuses to run on a live client. |
 | `/hotswap assign @name 3pm [tomorrow]` | manager | puts someone on call for an hour (refused only if they have a call then); they get a DM. On a hot-swap request, the **Manager: assign to…** picker gives the call to someone, same as if they'd claimed it. |
-| `/hotswap dates` | manager | coverage exceptions: turn a date off or set custom hours (holidays), or set a weekly rule for a weekday (weekends). Date rules beat weekly rules, which beat the config. Changes apply immediately to every day already planned (the week ahead): on-call appointments outside the new hours are cancelled. New hours are filled right away for days already posted, otherwise at the next run. |
+| `/hotswap dates` | manager | coverage exceptions: turn a date off or set custom hours (the holidays in `coverage.holidays` are already off), or set a weekly rule for a weekday (weekends). Date rules beat weekly rules, which beat the config. Changes apply immediately to every day already planned (the week ahead): on-call appointments outside the new hours are cancelled. New hours are filled right away for days already posted, otherwise at the next run. |
 
 ## Day-to-day config (`config/<client>.json`)
 - `pool.include` / `pool.exclude`: permanent additions/removals in code (Slack commands are usually easier).
 - `coverage.firstHour` / `lastHour`: local hours (8 → 20 means 8 AM through the 8 PM hour, i.e. 8 AM ET to 5 PM PT).
 - `coverage.days`: 0 = Sunday … 6 = Saturday.
-- `coverage.daysOff`: dates (`YYYY-MM-DD`) with no on-call at all. A `/hotswap dates` rule with custom hours for the same date beats it.
+- `coverage.holidays`: holidays with no on-call, every year: `new-years-day`, `memorial-day`, `independence-day`, `labor-day`, `thanksgiving`, `christmas-day` (the day itself, not the observed weekday). Remove one from the list to cover it every year, or give one date custom hours in `/hotswap dates` to cover it once.
+- `coverage.daysOff`: other dates (`YYYY-MM-DD`) with no on-call at all. A `/hotswap dates` rule with custom hours for the same date beats it.
 - `coverage.maxHoursPerDay` / `maxHoursPerDayLimit`: hours per person per day to aim for / never plan past.
 - `coverage.headcount`: people per hour (`byHour` overrides `default`).
 - `coverage.minFreeMinutes`: how long someone must be free from the top of an hour to cover it (default 45, one call).

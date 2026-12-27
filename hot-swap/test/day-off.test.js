@@ -3,7 +3,7 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { neonConfig } from '@neondatabase/serverless';
-import { buildRoster, setCoverage } from '../lib/service.js';
+import { buildRoster, setCoverage, upcomingCoverage } from '../lib/service.js';
 import { dateKey, hourStart, nextDateKey } from '../lib/time.js';
 
 process.env.DATABASE_URL = 'postgresql://u:p@fake.neon.tech/db';
@@ -70,4 +70,20 @@ test('/hotswap dates off: a day later in the planned week is cleared right away'
   const r = await setCoverage(cfgWith({}), { ghl, slack, team }, { day, scope: 'date', mode: 'off', by: 'U' });
   assert.deepEqual(deleted, ['ev1', 'ev2']);
   assert.match(r.message, /no coverage\. Updated the roster\.$/);
+});
+
+test('nightly run: a holiday is cleared and not refilled, with no rule or date set', async () => {
+  slots = [slot(1, '2027-11-25', 14)];
+  const r = await buildRoster(cfgWith({ holidays: ['thanksgiving'] }), { ghl, team, day: '2027-11-25', days: ['2027-11-25'], apply: true, now: hourStart('2027-11-24', 18, ET) });
+  assert.deepEqual(r.errors, []);
+  assert.deepEqual(deleted, ['ev1']);
+  assert.equal(created.length, 0);
+});
+
+test('/hotswap dates names the holiday, and "normal" on one says it stays off', async () => {
+  const cfg = cfgWith({ holidays: ['christmas-day'] });
+  const up = await upcomingCoverage(cfg, 2, hourStart('2027-12-24', 9, ET));
+  assert.deepEqual(up.map((u) => u.label), ['Normal (2 PM–6 PM)', 'Off (Christmas Day)']);
+  const r = await setCoverage(cfg, { ghl, slack, team }, { day: '2035-12-25', scope: 'date', mode: 'normal', by: 'U' });
+  assert.match(r.message, /It's Christmas Day, so there's still no on-call/);
 });
