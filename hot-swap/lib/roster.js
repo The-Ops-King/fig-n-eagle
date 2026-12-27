@@ -13,11 +13,13 @@
 //             recent = on-call hours they had in the week before the window
 //             load   = calls already booked that day
 //   maxPerDay:      soft cap on one person's hours in a day (Infinity = none)
+//   maxPerDayHard:  never plan more than this per person per day; the hour stays open instead
 //   maxConsecutive: preferred cap on back-to-back hours
 // output: Map<key, { assignments: Map<hour, id[]>, gaps: [{ hour, missing }] }>
 //
 // Priorities, strictly in this order:
-//   1. cover as many hours as possible: an hour is never left empty to keep a rule below
+//   1. cover as many hours as possible within maxPerDayHard: an hour is only left empty when
+//      everyone free for it is at that limit
 //   2. nobody over maxPerDay hours in a day, unless they're the only one free
 //   3. share the window's hours in proportion to each person's open hours (round robin)
 //   4. whoever had fewer on-call hours the week before gets the spare hour
@@ -32,7 +34,7 @@ const W_KEEP = 100;
 const MAX_LOAD = 99;
 const MAX_RECENT = Math.floor(W_EVEN / W_RECENT) - 1;
 
-export function planWeek({ days, people, maxPerDay = Infinity, maxConsecutive = 3 }) {
+export function planWeek({ days, people, maxPerDay = Infinity, maxPerDayHard = Infinity, maxConsecutive = 3 }) {
   const lockedAt = (d, h) => d.locked?.get(h) || [];
   const keeps = (d, h, id) => (d.current?.get(h) || []).includes(id);
   const totalHours = days.reduce((n, d) => n + d.hours.length, 0);
@@ -75,7 +77,7 @@ export function planWeek({ days, people, maxPerDay = Infinity, maxConsecutive = 
       pdNode.set(p.id, pd);
       const have = dayBase.get(`${d.key}|${p.id}`) || 0;
       const load = Math.min(Math.max(0, today.load || 0), MAX_LOAD);
-      for (let k = 1; k <= d.hours.length; k++) edge(pd, personNode.get(p.id), 1, (have + k > maxPerDay ? W_CAP * (have + k - maxPerDay) : 0) + load);
+      for (let k = 1; k <= d.hours.length && have + k <= maxPerDayHard; k++) edge(pd, personNode.get(p.id), 1, (have + k > maxPerDay ? W_CAP * (have + k - maxPerDay) : 0) + load);
     }
     for (const h of d.hours) {
       const open = Math.max(0, d.headcount(h) - lockedAt(d, h).length);

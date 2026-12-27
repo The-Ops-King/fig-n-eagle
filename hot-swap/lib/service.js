@@ -208,6 +208,7 @@ export async function buildRoster(cfg, { ghl, team, day, apply, now = Date.now()
     if (apply) {
       errors.push(...await repairSlots(cfg, ghl, team, key));
       errors.push(...await trimOverstaffed(cfg, ghl, team, key));
+      if (!fillOnly) errors.push(...await releaseUncovered(cfg, ghl, team, key, await hoursForDay(cfg, key, rules), now));
     }
     const existing = apply ? await store.activeSlots(cfg.client, key) : [];
     // Hours people took or were given, and hours under way or over, stay put (and count toward
@@ -245,6 +246,7 @@ export async function buildRoster(cfg, { ghl, team, day, apply, now = Date.now()
     days: plannedDays,
     people: avail.map((p) => ({ ...p, recent: recent.get(p.id) || 0 })),
     maxPerDay: cfg.coverage.maxHoursPerDay ?? Infinity,
+    maxPerDayHard: cfg.coverage.maxHoursPerDayLimit ?? Infinity,
     maxConsecutive: cfg.coverage.maxConsecutiveHours ?? 3,
   });
 
@@ -327,6 +329,22 @@ async function trimOverstaffed(cfg, ghl, team, day) {
       } catch (e) {
         errors.push(`${team.byId.get(slot.ghl_user_id)?.name || slot.ghl_user_id} ${hourLabel(hour)}: ${e.message}`);
       }
+    }
+  }
+  return errors;
+}
+
+// Cancel on-call hours outside the day's coverage hours (day turned off, hours shortened), so
+// the closer can take calls then. Hours that have ended stay for the record.
+async function releaseUncovered(cfg, ghl, team, day, hours, now = Date.now()) {
+  const errors = [];
+  for (const slot of await store.activeSlots(cfg.client, day)) {
+    if (hours.includes(slot.hour) || hourStart(day, slot.hour, cfg.timezone) + HOUR <= now) continue;
+    try {
+      if (slot.block_event_id) await ghl.deleteEvent(slot.block_event_id);
+      await store.releaseSlot(slot.id);
+    } catch (e) {
+      errors.push(`${team.byId.get(slot.ghl_user_id)?.name || slot.ghl_user_id} ${formatDayShort(day)} ${hourLabel(slot.hour)}: ${e.message}`);
     }
   }
   return errors;
@@ -883,7 +901,7 @@ export async function upcomingCoverage(cfg, days = 14, now = Date.now()) {
   return out;
 }
 
-// Save a rule, then bring today's/tomorrow's roster in line right away.
+// Save a rule, then bring every day already planned (today through the week ahead) in line right away.
 export async function setCoverage(cfg, ctx, { day, scope, mode, firstHour, lastHour, by }) {
   const kind = scope === 'weekday' ? 'weekday' : 'date';
   const key = kind === 'date' ? day : String(weekdayOf(day));
@@ -891,27 +909,25 @@ export async function setCoverage(cfg, ctx, { day, scope, mode, firstHour, lastH
   else await store.setCoverageRule({ client: cfg.client, kind, key, mode, firstHour, lastHour, by });
 
   const today = dateKey(Date.now(), cfg.timezone);
-  const affected = [today, nextDateKey(today)].filter((d) => (kind === 'date' ? d === day : weekdayOf(d) === weekdayOf(day)));
-  for (const d of affected) await applyCoverageChange(cfg, ctx, d);
+  const affected = [today, ...planDays(cfg, nextDateKey(today))].filter((d) => (kind === 'date' ? d === day : weekdayOf(d) === weekdayOf(day)));
+  const errors = [];
+  for (const d of affected) errors.push(...await applyCoverageChange(cfg, ctx, d));
 
   const what = mode === 'normal' ? 'normal coverage' : mode === 'off' ? 'no coverage' : `${hourLabel(firstHour)}–${hourLabel(lastHour + 1)} ET`;
   const when = kind === 'date' ? formatDay(day) : `every ${['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][weekdayOf(day)]}`;
-  return { ok: true, message: `Saved: ${when} → ${what}.${affected.length ? ' Updated the roster.' : ''}` };
+  return { ok: true, message: `Saved: ${when} → ${what}.${affected.length ? ' Updated the roster.' : ''}${errors.length ? `\nProblems: ${errors.join('; ')}` : ''}` };
 }
 
 // Cancel on-call hours that are no longer covered, drop their cover requests, refill new hours.
 async function applyCoverageChange(cfg, ctx, day) {
-  const hours = await hoursForDay(cfg, day);
-  for (const slot of await store.activeSlots(cfg.client, day)) {
-    if (hours.includes(slot.hour) || hourStart(day, slot.hour, cfg.timezone) + HOUR <= Date.now()) continue;
-    if (slot.block_event_id) await ctx.ghl.deleteEvent(slot.block_event_id).catch((e) => console.error('cancel on-call failed', e.message));
-    await store.releaseSlot(slot.id);
-  }
+  const errors = await releaseUncovered(cfg, ctx.ghl, ctx.team, day, await hoursForDay(cfg, day));
   await clearCoverMessages(cfg, ctx.slack, day);
   const today = dateKey(Date.now(), cfg.timezone);
   if (await store.getRosterPost(cfg.client, day)) {
-    await publishRoster(cfg, { ...ctx, day, phase: day > today ? 'plan' : 'confirm', fresh: false });
+    const r = await publishRoster(cfg, { ...ctx, day, phase: day > today ? 'plan' : 'confirm', fresh: false });
+    errors.push(...r.errors);
   }
+  return errors;
 }
 
 // ---------- pool management from Slack ----------

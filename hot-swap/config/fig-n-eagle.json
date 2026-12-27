@@ -48,6 +48,10 @@
     },
     "maxConsecutiveHours": 3,
     "maxHoursPerDay": 1,
+    "maxHoursPerDayLimit": 2,
+    "daysOff": [
+      "2027-01-01"
+    ],
     "planDays": 7
   },
   "schedule": {

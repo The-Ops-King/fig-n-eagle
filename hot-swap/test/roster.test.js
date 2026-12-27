@@ -218,3 +218,35 @@ test('week: existing auto picks stay when they are already fair', () => {
   assert.deepEqual(plan.get('mon').assignments.get(14), ['b']);
   assert.deepEqual(plan.get('mon').assignments.get(15), ['a']);
 });
+
+test('week: hard limit leaves the hour open instead of giving someone a third', () => {
+  const hrs = [14, 15, 16, 17];
+  const plan = planWeek({
+    days: [dayOf('mon', hrs)],
+    people: [weekPerson('kasia', { mon: hrs }), weekPerson('vince', { mon: [] })],
+    maxPerDay: 1,
+    maxPerDayHard: 2,
+  });
+  assert.deepEqual(count(plan), { kasia: 2 });
+  assert.equal(plan.get('mon').gaps.length, 2);
+});
+
+test('week: a second hour is used only when needed, and before leaving a gap', () => {
+  const hrs = [14, 15, 16];
+  const run = (ids) => planWeek({ days: [dayOf('mon', hrs)], people: ids.map((id) => weekPerson(id, { mon: hrs })), maxPerDay: 1, maxPerDayHard: 2 });
+  assert.deepEqual(count(run(['a', 'b', 'c'])), { a: 1, b: 1, c: 1 });
+  const two = run(['a', 'b']);
+  assert.deepEqual(two.get('mon').gaps, []);
+  assert.deepEqual(Object.values(count(two)).sort(), [1, 2]);
+});
+
+test('week: volunteered hours count toward the hard limit', () => {
+  const hrs = [14, 15, 16];
+  const plan = planWeek({
+    days: [dayOf('mon', hrs, { locked: new Map([[14, ['a']], [15, ['a']]]) })],
+    people: [weekPerson('a', { mon: hrs })],
+    maxPerDay: 1,
+    maxPerDayHard: 2,
+  });
+  assert.deepEqual(plan.get('mon').gaps, [{ hour: 16, missing: 1 }]);
+});

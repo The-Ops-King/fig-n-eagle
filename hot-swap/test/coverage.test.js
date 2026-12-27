@@ -23,3 +23,11 @@ test('date rule beats weekday rule; off means no hours', () => {
   assert.deepEqual(dayCoverage(cfg, '2026-11-26', rules, 4), { hours: [], source: 'date', rule: rules[1] });
   assert.deepEqual(dayCoverage(cfg, '2026-12-03', rules, 4).hours, [9, 10, 11, 12]);
 });
+
+test('config daysOff: no hours, beats a weekday rule; a date rule can reopen it', () => {
+  const weekly = { kind: 'weekday', key: '5', mode: 'hours', first_hour: 14, last_hour: 17 };
+  assert.deepEqual(dayCoverage(cfg, '2027-01-01', [weekly], 5).hours, []);
+  assert.deepEqual(dayCoverage(cfg, '2027-01-08', [weekly], 5).hours, [14, 15, 16, 17]);
+  const open = { kind: 'date', key: '2027-01-01', mode: 'hours', first_hour: 10, last_hour: 11 };
+  assert.deepEqual(dayCoverage(cfg, '2027-01-01', [weekly, open], 5).hours, [10, 11]);
+});
