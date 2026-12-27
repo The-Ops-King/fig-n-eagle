@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { HOLIDAYS, holidayOn } from './holidays.js';
 
 const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'config');
 const cache = new Map();
@@ -23,6 +24,7 @@ function validate(cfg) {
   need(c && Number.isInteger(c.firstHour) && Number.isInteger(c.lastHour) && c.firstHour <= c.lastHour, 'coverage.firstHour/lastHour invalid');
   need(c.maxHoursPerDayLimit == null || (Number.isInteger(c.maxHoursPerDayLimit) && c.maxHoursPerDayLimit >= (c.maxHoursPerDay ?? 1)), 'coverage.maxHoursPerDayLimit must be a whole number, at least maxHoursPerDay');
   need((c.daysOff || []).every((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)), 'coverage.daysOff must be YYYY-MM-DD dates');
+  need(Array.isArray(c.holidays ?? []) && (c.holidays ?? []).every((h) => Object.hasOwn(HOLIDAYS, h)), `coverage.holidays must be a list of: ${Object.keys(HOLIDAYS).join(', ')}`);
   const pool = cfg.pool;
   need(pool && typeof pool === 'object' && !Array.isArray(pool), 'pool must be an object');
   const ids = new Set();
@@ -44,11 +46,14 @@ export function coverageHours(cfg) {
   return out;
 }
 
-// Hours to cover on `day` (YYYY-MM-DD), applying rules: date rule > config daysOff > weekday rule > config.
-// Returns { hours, source } where source is 'date' | 'weekday' | 'default'.
+// Hours to cover on `day` (YYYY-MM-DD), applying rules: date rule > config holidays and daysOff > weekday rule > config.
+// Returns { hours, source } where source is 'date' | 'weekday' | 'default', plus `holiday` (its
+// name) when a holiday is what turned the day off.
 export function dayCoverage(cfg, day, rules = [], weekday) {
   const find = (kind, key) => rules.find((r) => r.kind === kind && String(r.key) === String(key));
   const dateRule = find('date', day);
+  const holiday = dateRule ? null : holidayOn(day, cfg.coverage.holidays);
+  if (holiday) return { hours: [], source: 'date', holiday };
   if (!dateRule && (cfg.coverage.daysOff || []).includes(day)) return { hours: [], source: 'date' };
   const rule = dateRule || find('weekday', weekday);
   if (rule) {

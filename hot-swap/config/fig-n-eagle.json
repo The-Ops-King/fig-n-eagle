@@ -49,8 +49,13 @@
     "maxConsecutiveHours": 3,
     "maxHoursPerDay": 1,
     "maxHoursPerDayLimit": 2,
-    "daysOff": [
-      "2027-01-01"
+    "holidays": [
+      "new-years-day",
+      "memorial-day",
+      "independence-day",
+      "labor-day",
+      "thanksgiving",
+      "christmas-day"
     ],
     "planDays": 7
   },

@@ -40,7 +40,15 @@
     "headcount": {
       "default": 1
     },
-    "maxConsecutiveHours": 3
+    "maxConsecutiveHours": 3,
+    "holidays": [
+      "new-years-day",
+      "memorial-day",
+      "independence-day",
+      "labor-day",
+      "thanksgiving",
+      "christmas-day"
+    ]
   },
   "schedule": {
     "planHour": 18,
