@@ -5,7 +5,8 @@
 // sends their login and welcome.
 // The buyer's contact is only ever read here. GHL's upsert is never used: this location matches
 // contacts by phone first, so an upsert with a phone the couple shares would overwrite the buyer.
-// Off until the time in spouseInvitesFrom (env SPOUSE_INVITES_FROM). The form marks each second parent it
+// Each program is off until the time in its spouse.from (the env var named in spouse.fromEnv), so one can
+// go live before the other's GHL workflow exists. The form marks each second parent it
 // will invite (spouse_status 'waiting'), so forms submitted before then, and programs without a spouse
 // workflow, are never picked up later.
 import { contactName, GhlError } from './ghl.js';
@@ -19,7 +20,7 @@ const lower = (s) => String(s || '').trim().toLowerCase();
 const tagsOf = (c) => (c?.tags || []).map(lower);
 const hasTag = (c, tags) => { const has = tagsOf(c); return tags.some((t) => has.includes(lower(t))); };
 
-export const spouseInvitesOn = (cfg, nowMs) => Boolean(cfg.spouseInvitesFrom && nowMs >= Date.parse(cfg.spouseInvitesFrom));
+export const spouseInvitesOn = (program, nowMs) => Boolean(program?.spouse?.from && nowMs >= Date.parse(program.spouse.from));
 export const submissionOf = (row) => (typeof row.submission === 'string' ? JSON.parse(row.submission) : row.submission) || {};
 // The tags on a contact that match, spelled as GHL has them.
 export const matchingTags = (c, tags) => (c?.tags || []).filter((t) => tags.some((x) => lower(x) === lower(t)));
@@ -28,8 +29,8 @@ export const matchingTags = (c, tags) => (c?.tags || []).filter((t) => tags.some
 export function spouseView(cfg, row, nowMs) {
   const program = cfg.programs.find((p) => p.key === row.program_key);
   const partner = submissionOf(row).partner || null;
-  const on = spouseInvitesOn(cfg, nowMs);
-  const covered = Boolean(on && program?.spouse && Date.parse(row.submitted_at) >= Date.parse(cfg.spouseInvitesFrom));
+  const on = cfg.programs.some((p) => spouseInvitesOn(p, nowMs));
+  const covered = spouseInvitesOn(program, nowMs) && Date.parse(row.submitted_at) >= Date.parse(program.spouse.from);
   return {
     on, covered, partner, programName: program?.name || null,
     status: row.spouse_status || null, reason: row.spouse_reason || null, invitedAt: row.spouse_invited_at || null,
@@ -137,7 +138,7 @@ const PERMANENT = (e) => e instanceof GhlError && e.status >= 400 && e.status < 
 // Least recently checked first, and it stops after BUDGET_MS so a slow GHL can't use up the whole run.
 export async function inviteSpouses(deps) {
   const { cfg, ghl, store } = deps;
-  if (!spouseInvitesOn(cfg, now(deps))) return 'off';
+  if (!cfg.programs.some((p) => spouseInvitesOn(p, now(deps)))) return 'off';
   const out = { invited: 0, already: 0, held: 0, waiting: 0, expired: 0, failed: 0 };
   const started = Date.now();
   for (const { id } of await store.spousesToInvite()) {
@@ -149,7 +150,7 @@ export async function inviteSpouses(deps) {
       if (!row) continue;
       const sub = submissionOf(row);
       const program = cfg.programs.find((p) => p.key === row.program_key);
-      if (!sub.partner || !program?.spouse) continue;
+      if (!sub.partner || !spouseInvitesOn(program, now(deps))) continue;
       let r;
       try { r = await inviteFor(deps, row, sub, program); } catch (e) {
         // GHL refused for good (a bad email, a deleted deal): retrying can't fix it, so a person is told.

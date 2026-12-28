@@ -91,7 +91,8 @@
       "signedTag": "agreement-signed-live",
       "spouse": {
         "tag": "spouse: mentor family live",
-        "alreadyTags": ["spouse: mentor family live", "5k mentor live"]
+        "alreadyTags": ["spouse: mentor family live", "5k mentor live"],
+        "fromEnv": "SPOUSE_INVITES_FROM_LIVE"
       },
       "match": [
         "mentor family live",
@@ -105,6 +106,12 @@
       "key": "capability",
       "name": "Capability Series",
       "tag": "program-capability",
+      "signedTag": "agreement-signed-capability",
+      "spouse": {
+        "tag": "spouse: capability series",
+        "alreadyTags": ["spouse: capability series", "mentor family (capability course)"],
+        "fromEnv": "SPOUSE_INVITES_FROM_CAPABILITY"
+      },
       "match": [
         "capability"
       ],

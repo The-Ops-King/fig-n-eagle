@@ -322,11 +322,11 @@ export async function homeState(deps, { days = 30 } = {}) {
 // The closer dropdown lists the closers from GHL, plus the matched closer if they're no longer on a closer calendar.
 const formOptions = (deps, scope, closerId = null) => {
   const { cfg } = deps;
-  const invitesOn = spouseInvitesOn(cfg, now(deps));
+  const invites = (p) => spouseInvitesOn(p, now(deps));
   const list = scope.closers.some((u) => u.id === closerId) ? scope.closers : scope.closers.concat(scope.users.filter((u) => u.id === closerId));
   return {
-    programs: cfg.programs.map((p) => ({ key: p.key, name: p.name, invitesSpouse: Boolean(invitesOn && p.spouse) })),
-    spouseInvites: invitesOn,
+    programs: cfg.programs.map((p) => ({ key: p.key, name: p.name, invitesSpouse: invites(p) })),
+    spouseInvites: cfg.programs.some(invites),
     payment: paymentSettings(cfg),
     intervals: cfg.intervals || [],
     closers: list.map((u) => ({ id: u.id, name: userName(scope.users, u.id) })).sort((a, b) => a.name.localeCompare(b.name)),
@@ -447,7 +447,7 @@ export async function submitForm(deps, paymentId, body) {
 
   const partner = readPartner(body);
   const hasPartner = Object.values(partner).some(Boolean);
-  const invites = spouseInvitesOn(cfg, now(deps)) && Boolean(program?.spouse);
+  const invites = spouseInvitesOn(program, now(deps));
   const buyer = invites && body.contactId ? await ghl.contact(body.contactId) : null;
   errors.push(...partnerErrors(partner, { invites, buyer }));
 

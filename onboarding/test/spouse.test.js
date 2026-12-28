@@ -12,10 +12,11 @@ const HOUR = 3_600_000;
 const SPOUSE = 'spouse: live';
 const SIGNED = 'signed-live';
 const base = testConfig();
-const config = (over = {}) => testConfig({
-  spouseInvitesFrom: '2026-12-29T17:00:00Z',
+const FROM = '2026-12-29T17:00:00Z';
+const config = ({ from = FROM, capFrom, ...over } = {}) => testConfig({
   missingForms: { slackChannel: 'C0DATA', hour: 17, mention: 'U0DAVID' },
-  programs: [{ ...base.programs[0], signedTag: SIGNED, spouse: { tag: SPOUSE, alreadyTags: [SPOUSE, '5k'] } }, base.programs[1]],
+  programs: [{ ...base.programs[0], signedTag: SIGNED, spouse: { tag: SPOUSE, alreadyTags: [SPOUSE, '5k'], ...(from && { from }) } },
+    { ...base.programs[1], signedTag: 'signed-cap', spouse: { tag: 'spouse: cap', alreadyTags: ['spouse: cap', 'cap course'], ...(capFrom && { from: capFrom }) } }],
   ...over,
 });
 const form = (over = {}) => ({ contactId: 'c1', dealId: 'd1', closerId: 'vince', programKey: 'live', optionKey: 'split:2', total: '7000',
@@ -159,7 +160,7 @@ test('a signed tag from an earlier purchase is cleared on submit', async () => {
   assert.equal((await inviteSpouses(x.deps)).waiting, 1);
 });
 
-test('Capability second parents are saved, not invited', async () => {
+test('a program whose switch is off only saves the second parent, even with another program on', async () => {
   const x = await setup({ body: { programKey: 'cap', partnerEmail: '' } });
   assert.deepEqual([x.result.spouse.covered, x.result.spouse.status, x.result.spouse.canEdit], [false, null, false]);
   await x.sign();
@@ -170,10 +171,10 @@ test('Capability second parents are saved, not invited', async () => {
 });
 
 test('off by default, and forms submitted before the switch are left alone', async () => {
-  const off = await setup({ cfg: config({ spouseInvitesFrom: undefined }), body: { partnerEmail: '' } });
+  const off = await setup({ cfg: config({ from: null }), body: { partnerEmail: '' } });
   await off.sign();
   assert.equal(await inviteSpouses(off.deps), 'off');
-  const early = await setup({ cfg: config({ spouseInvitesFrom: '2026-12-30T00:00:00Z' }) });
+  const early = await setup({ cfg: config({ from: '2026-12-30T00:00:00Z' }) });
   assert.equal(early.result.spouse.on, false); // the page promises nothing before the switch time either
   await early.sign();
   early.later(24 * HOUR);
@@ -214,7 +215,8 @@ test('the GHL calls: create is a POST to /contacts/, never the upsert', async ()
 
 test('the live config is valid and still off', () => {
   const cfg = loadConfig('fig-n-eagle');
-  assert.equal(cfg.spouseInvitesFrom, undefined);
+  assert.ok(cfg.programs.every((p) => p.spouse && p.spouse.from === undefined));
+  assert.deepEqual(cfg.programs.map((p) => [p.signedTag, p.spouse.tag]), [['agreement-signed-live', 'spouse: mentor family live'], ['agreement-signed-capability', 'spouse: capability series']]);
   assert.equal(cfg.programs.find((p) => p.key === 'live').spouse.tag, 'spouse: mentor family live');
 });
 
@@ -297,4 +299,27 @@ test('names are escaped in Slack', async () => {
   await x.sign();
   await inviteSpouses(x.deps);
   assert.match(x.posts[0].text, /&lt;!channel&gt;/);
+});
+
+test('Capability: invited with its own tag, only on its own signature, and not when they already have the course', async () => {
+  const cfg = config({ capFrom: FROM });
+  const x = await setup({ cfg, body: { programKey: 'cap' } });
+  await x.sign(); // a Mentor Family LIVE signature doesn't count
+  assert.equal((await inviteSpouses(x.deps)).waiting, 1);
+  await x.ghl.addTags('c1', ['signed-cap']);
+  assert.equal((await inviteSpouses(x.deps)).invited, 1);
+  const made = x.ghl.s.contacts.at(-1);
+  assert.deepEqual([made.email, made.tags], ['john@example.com', ['spouse: cap']]);
+  assert.equal(x.identity(), x.before);
+  const y = await setup({ cfg, body: { programKey: 'cap' }, others: [{ id: 'c9', email: 'john@example.com', tags: ['cap course'] }] });
+  await y.ghl.addTags('c1', ['signed-cap']);
+  assert.equal((await inviteSpouses(y.deps)).already, 1);
+});
+
+test('the switch is an env var per program', async () => {
+  process.env.SPOUSE_INVITES_FROM_LIVE = '2026-12-29T17:00:00Z';
+  try {
+    const { loadConfig: fresh } = await import('../lib/config.js?switch');
+    assert.deepEqual(fresh('fig-n-eagle').programs.map((p) => p.spouse.from), ['2026-12-29T17:00:00Z', undefined]);
+  } finally { delete process.env.SPOUSE_INVITES_FROM_LIVE; }
 });
