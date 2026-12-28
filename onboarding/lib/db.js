@@ -32,7 +32,8 @@ function sql() {
 }
 
 const COLUMNS = new Set(['status', 'reason', 'attempts', 'error', 'contact_id', 'deal_id', 'closer_user_id',
-  'submitted_at', 'submission', 'program_key', 'agreement_requested_at', 'agreement_error']);
+  'submitted_at', 'submission', 'program_key', 'agreement_requested_at', 'agreement_error',
+  'spouse_status', 'spouse_reason', 'spouse_contact_id', 'spouse_invited_at']);
 
 // The store the service uses. Tests swap in memoryStore() with the same methods.
 export function neonStore(client) {
@@ -166,6 +167,11 @@ export function neonStore(client) {
     async agreementsToRetry(hours) {
       return q`SELECT id FROM payments WHERE client = ${client} AND status = 'submitted' AND agreement_requested_at IS NULL
         AND submitted_at > now() - make_interval(hours => ${hours}::int) AND submitted_at < now() - interval '5 minutes' ORDER BY submitted_at`;
+    },
+    // Submitted forms with a second parent who isn't invited yet (spouse.js), submitted since an ISO time.
+    async spousesToInvite(since) {
+      return q`SELECT * FROM payments WHERE client = ${client} AND status = 'submitted' AND submitted_at >= ${since}::timestamptz
+        AND (spouse_status IS NULL OR spouse_status = 'held') ORDER BY submitted_at`;
     },
     async retryable(maxAttempts) {
       return q`SELECT * FROM payments WHERE client = ${client} AND status IN ('received', 'error')

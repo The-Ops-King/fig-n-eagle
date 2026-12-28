@@ -10,6 +10,7 @@ import { retryAlerts } from './alerts.js';
 import { missingFormsReport } from './missing.js';
 import { requestAgreement, retryAgreements } from './agreement.js';
 import { sweepGhlPayments } from './ghlpay.js';
+import { inviteSpouses, spouseInvitesOn } from './spouse.js';
 
 export const MAX_ATTEMPTS = 5;
 const HOUR = 3_600_000;
@@ -317,7 +318,8 @@ export async function homeState(deps, { days = 30 } = {}) {
 const formOptions = (cfg, scope, closerId = null) => {
   const list = scope.closers.some((u) => u.id === closerId) ? scope.closers : scope.closers.concat(scope.users.filter((u) => u.id === closerId));
   return {
-    programs: cfg.programs.map((p) => ({ key: p.key, name: p.name })),
+    programs: cfg.programs.map((p) => ({ key: p.key, name: p.name, invitesSpouse: Boolean(spouseInvitesOn(cfg) && p.spouse) })),
+    spouseInvites: spouseInvitesOn(cfg),
     payment: paymentSettings(cfg),
     intervals: cfg.intervals || [],
     closers: list.map((u) => ({ id: u.id, name: userName(scope.users, u.id) })).sort((a, b) => a.name.localeCompare(b.name)),
@@ -442,6 +444,14 @@ export async function submitForm(deps, paymentId, body) {
   // The second parent is optional; whatever is entered must be usable.
   if (partner.email && !EMAIL.test(partner.email)) errors.push("The second parent's email doesn't look right.");
   const hasPartner = Object.values(partner).some(Boolean);
+  const invites = spouseInvitesOn(cfg) && Boolean(program?.spouse);
+  const buyer = invites && body.contactId ? await ghl.contact(body.contactId) : null;
+  if (invites && hasPartner) {
+    if (!partner.firstName) errors.push("Enter the second parent's first name, or clear that section.");
+    if (!partner.email) errors.push("Enter the second parent's email (their login goes there), or clear that section.");
+    // Also catches a buyer whose contact was overwritten with the second parent's details.
+    else if (buyer?.email && buyer.email.toLowerCase() === partner.email) errors.push("The second parent's email is the buyer's email in GHL. Check the client's contact, then use the second parent's own email.");
+  }
 
   const settings = paymentSettings(cfg);
   const option = paymentOptions(settings).find((o) => o.key === body.optionKey) || null;
@@ -486,6 +496,8 @@ export async function submitForm(deps, paymentId, body) {
   // The agreement workflow starts on the stage change and picks the agreement by the program tag,
   // so the tag goes on first. Other programs' tags come off so the client never carries two.
   const otherTags = cfg.programs.filter((p) => p.key !== program.key).map((p) => p.tag);
+  // A signed tag left from an earlier purchase would invite the second parent before this agreement is signed.
+  if (invites && (buyer?.tags || []).includes(program.signedTag)) otherTags.push(program.signedTag);
   if (otherTags.length) await ghl.removeTags(body.contactId, otherTags);
   await ghl.addTags(body.contactId, [program.tag]);
 
@@ -529,7 +541,7 @@ export async function submitForm(deps, paymentId, body) {
   });
   // Last, once everything the agreement needs is saved in GHL. A failure here is retried by the cron.
   const agreement = await requestAgreement(deps, paymentId);
-  return { ok: true, paymentId, terms, warnings: plan.warnings, agreement };
+  return { ok: true, paymentId, terms, warnings: plan.warnings, agreement, spouseInvite: invites && hasPartner };
 }
 
 // ---------------------------------------------------------------- workflow 5: retries
@@ -548,8 +560,9 @@ export async function runCron(deps) {
   }
   const alerts = deps.cfg.alerts ? await retryAlerts(deps) : 0;
   const agreements = await retryAgreements(deps);
+  const spouses = await inviteSpouses(deps).catch((e) => { console.error('spouse invites failed', e); return `error: ${e.message}`; });
   // Its own failure shouldn't stop the retries above; it tries again next hour.
   const closers = await refreshClosers(deps).catch((e) => { console.error('closer refresh failed', e); return `error: ${e.message}`; });
   const missingForms = await missingFormsReport(deps).catch((e) => { console.error('missing forms report failed', e); return `error: ${e.message}`; });
-  return { closed, ghlPayments, retried, alerts, agreements, closers, missingForms };
+  return { closed, ghlPayments, retried, alerts, agreements, spouses, closers, missingForms };
 }

@@ -392,14 +392,25 @@ const CLIENT_JS = String.raw`
     }
     const missing = [!v.contact && 'client', !v.dealId && 'deal', !v.closerId && 'closer', !v.programKey && 'program',
       !v.optionKey && 'payment option', !P && !v.paidDate && 'date collected'].filter(Boolean);
+    if (partnerHintEl) partnerHintEl.textContent = partnerHint();
     if (submitBtn) submitBtn.disabled = v.sending || !pl.ok || missing.length > 0;
     if (missingEl) missingEl.textContent = missing.length ? 'Still needed: ' + missing.join(', ') + '.' : '';
   }
 
+  // What happens to the second parent depends on the program picked.
+  let partnerHintEl;
+  function partnerHint() {
+    const program = S.options.programs.find((x) => x.key === v.programKey);
+    if (!S.options.spouseInvites) return "Saved to the contact's Partner fields. The paying parent is the one who signs.";
+    if (!program) return 'The paying parent is the one who signs. Pick the program to see what the second parent gets.';
+    return program.invitesSpouse
+      ? 'They get their own login and welcome email after the buyer signs. No separate spouse form needed.'
+      : "Saved to the contact's Partner fields. Second parents aren't invited automatically for " + program.name + '.';
+  }
   function partnerCard() {
     return h('div', { class: 'card' },
       h('h2', null, 'Second parent (optional)'),
-      h('p', { class: 'hint', style: 'margin:-8px 0 16px' }, "Both parents get their own access. The paying parent is the one who signs. Saved to the contact's Partner fields."),
+      partnerHintEl = h('p', { class: 'hint', style: 'margin:-8px 0 16px' }, partnerHint()),
       h('div', { class: 'grid' },
         field('First name', text('partnerFirstName')),
         field('Last name', text('partnerLastName')),
@@ -413,6 +424,7 @@ const CLIENT_JS = String.raw`
         h('h2', null, 'Submitted'),
         h('p', null, h('a', { href: '/api/form?t=' + encodeURIComponent(S.token) }, 'Back to all payments')),
         h('p', null, 'The deal is now Won Pending Contract, and GHL is sending the agreement to ' + ((v.contact && v.contact.email) || 'the client') + '.'),
+        v.done.spouseInvite ? h('p', null, 'After the buyer signs, ' + v.partnerFirstName.trim() + ' gets a login and welcome email at ' + v.partnerEmail.trim() + '. It can take up to an hour.') : null,
         h('div', { class: 'preview' }, v.done.terms),
         v.done.warnings && v.done.warnings.length ? h('div', { class: 'msg warn' }, v.done.warnings.join(' ')) : null));
       return;

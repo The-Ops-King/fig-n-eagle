@@ -1,5 +1,6 @@
 // In-memory stand-ins for GHL and the database.
 import { validate } from '../lib/config.js';
+import { GhlError } from '../lib/ghl.js';
 
 export function testConfig(over = {}) {
   const cfg = {
@@ -37,6 +38,17 @@ export function fakeGhl(seed = {}) {
     async calendars() { return s.calendars; },
     async contactAppointments(id) { return s.appointments.filter((a) => a.contactId === id); },
     async contactByEmail(email) { return s.contacts.find((c) => c.email === email) || null; },
+    async contactByPhone(number) { return s.contacts.find((c) => c.phone === number) || null; },
+    // Like GHL with duplicates off: refuses an email or phone that is on another contact, extra ones included.
+    async createContact(fields) {
+      calls.push(['createContact', null, fields]);
+      const taken = (c) => (fields.email && [c.email, ...(c.additionalEmails || []).map((x) => x.email)].includes(fields.email))
+        || (fields.phone && [c.phone, ...(c.additionalPhones || []).map((x) => x.phone)].includes(fields.phone));
+      if (s.contacts.some(taken)) throw new GhlError(400, { message: 'This location does not allow duplicated contacts.' }, '/contacts/');
+      const contact = { id: `new_${s.contacts.length}`, tags: [], ...fields };
+      s.contacts.push(contact);
+      return contact;
+    },
     async contact(id) { return s.contacts.find((c) => c.id === id) || null; },
     async searchContacts(q) { return s.contacts.filter((c) => `${c.firstName} ${c.lastName} ${c.email}`.toLowerCase().includes(q.toLowerCase())); },
     async salesDeals(contactId) { return s.deals.filter((d) => d.contactId === contactId && d.pipelineId === 'sales' && ['open', 'won'].includes(d.status)); },
@@ -52,8 +64,16 @@ export function fakeGhl(seed = {}) {
     },
     async updateContact(id, body) { calls.push(['updateContact', id, body]); },
     async transactions({ contactId = null } = {}) { return (s.transactions || []).filter((t) => !contactId || t.contactId === contactId); },
-    async addTags(id, tags) { calls.push(['addTags', id, tags]); },
-    async removeTags(id, tags) { calls.push(['removeTags', id, tags]); },
+    async addTags(id, tags) {
+      calls.push(['addTags', id, tags]);
+      const c = s.contacts.find((x) => x.id === id);
+      if (c) c.tags = [...new Set([...(c.tags || []), ...tags])];
+    },
+    async removeTags(id, tags) {
+      calls.push(['removeTags', id, tags]);
+      const c = s.contacts.find((x) => x.id === id);
+      if (c?.tags) c.tags = c.tags.filter((t) => !tags.includes(t));
+    },
     async addNote(contactId, body) { calls.push(['addNote', contactId, body]); },
     contactUrl: (id) => `https://app/contacts/detail/${id}`,
   };
@@ -105,6 +125,7 @@ export function memoryStore() {
     async markAlertPost(eventId, channel, ts) { const k = `${eventId}|${channel}`; if (!this.alertPosts.has(k)) this.alertPosts.set(k, { event_id: eventId, channel, ts }); },
     daily: new Set(),
     async agreementsToRetry() { return [...rows.values()].filter((r) => r.status === 'submitted' && !r.agreement_requested_at); },
+    async spousesToInvite(since) { return [...rows.values()].filter((r) => r.status === 'submitted' && Date.parse(r.submitted_at) >= Date.parse(since) && (!r.spouse_status || r.spouse_status === 'held')).map((r) => ({ ...r })); },
     async openForms(since) { return [...rows.values()].filter((r) => ['error', 'open'].includes(r.status) && Date.parse(r.paid_at || r.received_at) >= Date.parse(since)); },
     async closeBefore(before, reason) {
       let n = 0;

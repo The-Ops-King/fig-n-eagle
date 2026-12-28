@@ -88,6 +88,11 @@
       "key": "live",
       "name": "Mentor Family LIVE",
       "tag": "program-live",
+      "signedTag": "agreement-signed-live",
+      "spouse": {
+        "tag": "spouse: mentor family live",
+        "alreadyTags": ["spouse: mentor family live", "5k mentor live"]
+      },
       "match": [
         "mentor family live",
         "mf live"

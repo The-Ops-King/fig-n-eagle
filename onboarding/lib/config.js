@@ -13,6 +13,8 @@ export function loadConfig(client = process.env.ONBOARDING_CLIENT) {
   const cfg = JSON.parse(readFileSync(path.join(dir, `${client}.json`), 'utf8'));
   // Go-live is an env var (Vercel LAUNCHED_AT, then redeploy), so launching needs no code change.
   if (process.env.LAUNCHED_AT) cfg.launchedAt = process.env.LAUNCHED_AT.trim();
+  // Second-parent invites are switched on the same way (Vercel SPOUSE_INVITES_FROM, then redeploy).
+  if (process.env.SPOUSE_INVITES_FROM) cfg.spouseInvitesFrom = process.env.SPOUSE_INVITES_FROM.trim();
   validate(cfg);
   cache.set(client, cfg);
   return cfg;
@@ -32,6 +34,8 @@ export function validate(cfg) {
     need(!keys.has(p.key) && !keys.has(p.tag), `duplicate program key or tag ${p.key}`);
     keys.add(p.key);
     keys.add(p.tag);
+    need(!p.spouse || (p.signedTag && p.spouse.tag && Array.isArray(p.spouse.alreadyTags) && p.spouse.alreadyTags.includes(p.spouse.tag)),
+      `program ${p.key}: spouse needs a tag, alreadyTags (including that tag) and the program's signedTag`);
     for (const id of p.whopProductIds) { need(!products.has(id), `Whop product ${id} is in two programs`); products.add(id); }
   }
   need(Array.isArray(cfg.paymentTypes) && cfg.paymentTypes.length, 'paymentTypes required');
@@ -52,6 +56,8 @@ export function validate(cfg) {
   }
   need(cfg.launchedAt == null || (/^\d{4}-\d{2}-\d{2}T/.test(cfg.launchedAt) && Number.isFinite(Date.parse(cfg.launchedAt))),
     'launchedAt must be an ISO date and time (2026-12-22T18:00:00Z)');
+  need(cfg.spouseInvitesFrom == null || (/^\d{4}-\d{2}-\d{2}T/.test(cfg.spouseInvitesFrom) && Number.isFinite(Date.parse(cfg.spouseInvitesFrom))),
+    'spouseInvitesFrom must be an ISO date and time (2026-12-29T18:00:00Z)');
   const mf = cfg.missingForms;
   need(!mf || /^[CG][A-Z0-9]+$/.test(mf.slackChannel || ''), 'missingForms.slackChannel must be a Slack channel id (C...)');
   need(!mf?.from, 'missingForms.from was replaced by launchedAt');
