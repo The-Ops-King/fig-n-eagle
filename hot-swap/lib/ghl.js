@@ -146,6 +146,20 @@ export function ghlClient(cfg, { fetchImpl = fetch, token = process.env[cfg.ghl.
       return call(`/calendars/events/appointments/${eventId}`, { method: 'PUT', body: { assignedUserId: userId, ignoreFreeSlotValidation: true, toNotify: false } });
     },
 
+    // Hand over an appointment that is already over, moving it to another calendar when the new
+    // owner isn't on its current one. Sending the address it already has keeps the original
+    // meeting link on the record.
+    async transferPastAppointment(eventId, { userId, calendarId, address }) {
+      return call(`/calendars/events/appointments/${eventId}`, {
+        method: 'PUT',
+        body: {
+          assignedUserId: userId, ignoreFreeSlotValidation: true, toNotify: false,
+          ...(calendarId ? { calendarId } : {}),
+          ...(address ? { address, meetingLocationType: 'custom' } : {}),
+        },
+      });
+    },
+
     async setAppointmentTitle(eventId, title) {
       return call(`/calendars/events/appointments/${eventId}`, { method: 'PUT', body: { title, ignoreFreeSlotValidation: true } });
     },
@@ -165,6 +179,21 @@ export function ghlClient(cfg, { fetchImpl = fetch, token = process.env[cfg.ghl.
       return opportunities
         .filter((o) => !pipelineIds.length || pipelineIds.includes(o.pipelineId))
         .sort((a, b) => Date.parse(b.updatedAt || b.createdAt || 0) - Date.parse(a.updatedAt || a.createdAt || 0));
+    },
+
+    // The contact's newest deal in some pipelines, whatever its status (a deal won on the call is
+    // no longer open).
+    async latestOpportunity(contactId, pipelineIds = []) {
+      const q = new URLSearchParams({ location_id: locationId, contact_id: contactId, status: 'all', limit: '20' });
+      const { opportunities = [] } = await call(`/opportunities/search?${q}`, { version: CONTACT_VERSION });
+      return opportunities
+        .filter((o) => !pipelineIds.length || pipelineIds.includes(o.pipelineId))
+        .sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0))[0] || null;
+    },
+
+    async contactOwner(contactId) {
+      const { contact } = await call(`/contacts/${contactId}`, { version: CONTACT_VERSION });
+      return contact?.assignedTo || null;
     },
 
     async setOpportunityOwner(opportunityId, userId) {

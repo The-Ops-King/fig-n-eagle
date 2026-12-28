@@ -88,7 +88,8 @@ export async function setRequestMessage(id, channel, ts, escalationMsgId) {
 export async function claimRequest(id, ghlUserId, slackUserId) {
   const rows = await db()`
     UPDATE swap_requests
-    SET status = 'claimed', claimed_at = now(), claimed_by_ghl = ${ghlUserId}, claimed_by_slack = ${slackUserId}
+    SET status = 'claimed', claimed_at = now(), claimed_by_ghl = ${ghlUserId}, claimed_by_slack = ${slackUserId},
+        owner_state = 'pending'
     WHERE id = ${id} AND status = 'open'
     RETURNING *`;
   return rows[0] || null;
@@ -99,16 +100,55 @@ export async function setReassignError(id, message) {
 }
 
 export async function markTagged(id) {
-  await db()`UPDATE swap_requests SET tagged_at = now() WHERE id = ${id}`;
+  await db()`UPDATE swap_requests SET tagged_at = now(), tag_cleared_at = NULL WHERE id = ${id}`;
 }
 
-// Tagged requests whose call is over, minus contacts that still have another hot-swapped call
+// Claimed swaps whose call is over and whose owner hasn't been confirmed. When the same
+// appointment was swapped twice, only the last claim counts.
+export async function ownerChecksDue(client, beforeIso) {
+  return db()`
+    SELECT r.* FROM swap_requests r
+    WHERE r.client = ${client} AND r.status = 'claimed' AND r.owner_state = 'pending'
+      AND r.appt_start < ${beforeIso}
+      AND NOT EXISTS (
+        SELECT 1 FROM swap_requests o
+        WHERE o.client = r.client AND o.appointment_id = r.appointment_id AND o.status = 'claimed'
+          AND (o.claimed_at, o.id) > (r.claimed_at, r.id))
+    ORDER BY r.appt_start`;
+}
+
+export async function markClaimMoved(id) {
+  await db()`UPDATE swap_requests SET claim_moved = true WHERE id = ${id}`;
+}
+
+export async function markOwnerMoved(id) {
+  await db()`UPDATE swap_requests SET owner_moved_at = now() WHERE id = ${id}`;
+}
+
+export async function setOwnerState(id, state, error = null) {
+  await db()`UPDATE swap_requests SET owner_state = ${state}, reassign_error = ${error} WHERE id = ${id}`;
+}
+
+// Returns how many times it has failed so far.
+export async function ownerCheckFailed(id, error) {
+  const rows = await db()`
+    UPDATE swap_requests SET owner_attempts = owner_attempts + 1, reassign_error = ${error}
+    WHERE id = ${id} RETURNING owner_attempts`;
+  return Number(rows[0]?.owner_attempts || 0);
+}
+
+// Tagged requests whose call is over (and wasn't just moved by the after-call owner check, whose
+// workflow triggers may still be evaluating), minus contacts that still have another hot-swapped call
 // coming up (removing the tag then would let that call's reassignment re-fire pre-call).
 export async function tagsToClear(client, beforeIso) {
   return db()`
     SELECT r.* FROM swap_requests r
     WHERE r.client = ${client} AND r.tagged_at IS NOT NULL AND r.tag_cleared_at IS NULL
       AND r.appt_start < ${beforeIso}
+      AND NOT EXISTS (
+        SELECT 1 FROM swap_requests m
+        WHERE m.client = r.client AND m.contact_id = r.contact_id
+          AND m.owner_moved_at >= now() - interval '30 minutes')
       AND NOT EXISTS (
         SELECT 1 FROM swap_requests o
         WHERE o.client = r.client AND o.contact_id = r.contact_id AND o.id <> r.id
