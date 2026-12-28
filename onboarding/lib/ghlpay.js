@@ -69,6 +69,29 @@ export async function ingestContact(deps, contactId, all = null) {
   return added;
 }
 
+// A GHL ping: GHL can fire before the payment shows in the contact's transactions, so look again
+// shortly. Every look has to finish inside the function's 60 s limit (vercel.json): the old 0/15/60 s
+// schedule ran into it whenever nothing new turned up (a failed payment, a second ping for a stored
+// one) and its last look never ran. A payment that shows up later still is picked up by the hourly
+// sweep (closer checkouts, last two days). Returns how many payments were new.
+export const PING_WAITS_MS = [0, 10_000, 30_000]; // since the ping; the last look starts at 30 s
+export const PING_BUDGET_MS = 45_000; // a look must be expected to end by then (as long as the slowest so far), leaving time to handle a payment
+
+export async function pingContact(deps, contactId, { waits = PING_WAITS_MS, budgetMs = PING_BUDGET_MS, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), clock = Date.now } = {}) {
+  const start = clock();
+  let slowest = 0;
+  for (const at of waits) {
+    const wait = at - (clock() - start);
+    if (wait > 0) await sleep(wait);
+    const t0 = clock();
+    if (t0 - start + slowest > budgetMs) break;
+    const added = await ingestContact(deps, contactId);
+    slowest = Math.max(slowest, clock() - t0);
+    if (added) return added;
+  }
+  return 0;
+}
+
 // Hourly safety net: closer-checkout payments from the last two days that no ping brought in.
 export async function sweepGhlPayments(deps) {
   if (!(deps.cfg.ghl.checkouts || []).length) return 0;
