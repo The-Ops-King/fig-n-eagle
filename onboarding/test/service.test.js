@@ -229,7 +229,7 @@ test('submit rejects bad input with every reason at once', async () => {
   await assert.rejects(submitForm(deps, 'pay_1', goodBody({ optionKey: 'custom', rows: [{ amount: '3500' }, { count: 2, amount: '', interval: 'fortnight' }], partnerEmail: 'nope', closerId: '' })), (e) => {
     assert.ok(e.errors.some((x) => /Row 2: amount/.test(x)));
     assert.ok(e.errors.some((x) => /Row 2: pick how often/.test(x)));
-    assert.ok(e.errors.some((x) => /second parent's email doesn't look right/.test(x)));
+    assert.ok(e.errors.some((x) => /Check the second parent's email/.test(x)));
     assert.ok(e.errors.some((x) => /Pick the closer/.test(x)));
     return true;
   });

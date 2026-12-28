@@ -1,7 +1,7 @@
 // Local preview of the closer form with fake GHL data. Nothing leaves this machine.
 //   node scripts/preview.js   then open the URL it prints.
 import { createServer } from 'node:http';
-import { formState, homeState, newFormState, searchClients, clientDetails, submitForm, teamToken, FormError } from '../lib/service.js';
+import { formState, homeState, newFormState, searchClients, clientDetails, submitForm, saveSpouse, teamToken, FormError } from '../lib/service.js';
 import { renderForm, renderHome } from '../lib/page.js';
 import { demoDeps } from './demo-data.js';
 
@@ -19,9 +19,10 @@ createServer(async (req, res) => {
     if (url.pathname === '/api/form') return send(res, 200, renderForm(p === 'new' ? await newFormState(deps) : await formState(deps, p), { token, paymentId: p, timeZone: cfg.timezone }), 'text/html');
     if (url.pathname === '/api/form/search') return send(res, 200, { results: await searchClients(deps, url.searchParams.get('q')) });
     if (url.pathname === '/api/form/deals') return send(res, 200, await clientDetails(deps, url.searchParams.get('contactId')));
-    if (url.pathname === '/api/form/submit') {
+    if (url.pathname === '/api/form/submit' || url.pathname === '/api/form/spouse') {
+      const save = url.pathname.endsWith('spouse') ? saveSpouse : submitForm;
       let raw = ''; for await (const c of req) raw += c;
-      try { return send(res, 200, await submitForm(deps, p, JSON.parse(raw))); } catch (e) {
+      try { return send(res, 200, await save(deps, p, JSON.parse(raw))); } catch (e) {
         if (e instanceof FormError) return send(res, e.status, { errors: e.errors });
         throw e;
       }

@@ -125,7 +125,19 @@ export function memoryStore() {
     async markAlertPost(eventId, channel, ts) { const k = `${eventId}|${channel}`; if (!this.alertPosts.has(k)) this.alertPosts.set(k, { event_id: eventId, channel, ts }); },
     daily: new Set(),
     async agreementsToRetry() { return [...rows.values()].filter((r) => r.status === 'submitted' && !r.agreement_requested_at); },
-    async spousesToInvite(since) { return [...rows.values()].filter((r) => r.status === 'submitted' && Date.parse(r.submitted_at) >= Date.parse(since) && (!r.spouse_status || r.spouse_status === 'held')).map((r) => ({ ...r })); },
+    async spousesToInvite() { return [...rows.values()].filter((r) => r.status === 'submitted' && ['waiting', 'held'].includes(r.spouse_status)).map((r) => ({ id: r.id })); },
+    async claimSpouse(id) {
+      const r = rows.get(id);
+      if (!['waiting', 'held'].includes(r.spouse_status) || r.spouse_claimed_until) return null;
+      r.spouse_claimed_until = 'claimed';
+      return { ...r };
+    },
+    async saveSpouse(id, submission, spouseStatus) {
+      const r = rows.get(id);
+      if (r.spouse_claimed_until || !['waiting', 'held', undefined, null].includes(r.spouse_status)) return false;
+      Object.assign(r, { submission, spouse_status: spouseStatus, spouse_reason: null });
+      return true;
+    },
     async openForms(since) { return [...rows.values()].filter((r) => ['error', 'open'].includes(r.status) && Date.parse(r.paid_at || r.received_at) >= Date.parse(since)); },
     async closeBefore(before, reason) {
       let n = 0;

@@ -5,22 +5,42 @@
 // sends their login and welcome.
 // The buyer's contact is only ever read here. GHL's upsert is never used: this location matches
 // contacts by phone first, so an upsert with a phone the couple shares would overwrite the buyer.
-// Off until spouseInvitesFrom is set (env SPOUSE_INVITES_FROM); forms submitted before it are left alone.
+// Off until the time in spouseInvitesFrom (env SPOUSE_INVITES_FROM). The form marks each second parent it
+// will invite (spouse_status 'waiting'), so forms submitted before then, and programs without a spouse
+// workflow, are never picked up later.
 import { contactName, GhlError } from './ghl.js';
 
 const HOUR = 3_600_000;
 export const SPOUSE_WATCH_DAYS = 90; // how long after the form a signature still starts the invite
+const BUDGET_MS = 20_000;
 
 const now = (deps) => (deps.now ? deps.now() : Date.now());
 const lower = (s) => String(s || '').trim().toLowerCase();
 const tagsOf = (c) => (c?.tags || []).map(lower);
 const hasTag = (c, tags) => { const has = tagsOf(c); return tags.some((t) => has.includes(lower(t))); };
 
-export const spouseInvitesOn = (cfg) => Boolean(cfg.spouseInvitesFrom);
+export const spouseInvitesOn = (cfg, nowMs) => Boolean(cfg.spouseInvitesFrom && nowMs >= Date.parse(cfg.spouseInvitesFrom));
+export const submissionOf = (row) => (typeof row.submission === 'string' ? JSON.parse(row.submission) : row.submission) || {};
+// The tags on a contact that match, spelled as GHL has them.
+export const matchingTags = (c, tags) => (c?.tags || []).filter((t) => tags.some((x) => lower(x) === lower(t)));
+
+// What the form page says about the second parent of a submitted form, and whether it can still be changed.
+export function spouseView(cfg, row, nowMs) {
+  const program = cfg.programs.find((p) => p.key === row.program_key);
+  const partner = submissionOf(row).partner || null;
+  const on = spouseInvitesOn(cfg, nowMs);
+  const covered = Boolean(on && program?.spouse && Date.parse(row.submitted_at) >= Date.parse(cfg.spouseInvitesFrom));
+  return {
+    on, covered, partner, programName: program?.name || null,
+    status: row.spouse_status || null, reason: row.spouse_reason || null, invitedAt: row.spouse_invited_at || null,
+    canEdit: covered && [null, 'waiting', 'held'].includes(row.spouse_status || null)
+      && nowMs - Date.parse(row.submitted_at) < SPOUSE_WATCH_DAYS * 24 * HOUR,
+  };
+}
 
 // +15551234567, or null when the number can't be read safely (the contact is then made without it).
 export function e164(phone) {
-  const s = String(phone || '').trim();
+  const s = String(phone || '').replace(/(ext|x|#).*$/i, '').trim(); // without an extension
   const d = s.replace(/\D/g, '');
   if (s.startsWith('+')) return d.length >= 8 && d.length <= 15 ? `+${d}` : null;
   if (d.length === 10) return `+1${d}`;
@@ -33,7 +53,7 @@ const optedOut = (c) => c.dnd === true || Object.values(c.dndSettings || {}).som
 const hold = (reason) => ({ status: 'held', reason });
 
 // Finds or creates the second parent's contact. Never returns the buyer's, never edits an existing one.
-async function spouseContact(ghl, buyerId, partner, spouse) {
+async function spouseContact(ghl, buyerId, partner, alreadyTags) {
   const byEmail = async () => {
     const found = await ghl.contactByEmail(partner.email);
     if (!found) return null;
@@ -50,7 +70,7 @@ async function spouseContact(ghl, buyerId, partner, spouse) {
   if (phone) {
     const other = await ghl.contactByPhone(phone);
     // Same phone, another email, already invited: most likely the same person, so a second login would be wrong.
-    if (other && other.id !== buyerId && hasTag(await ghl.contact(other.id), spouse.alreadyTags)) {
+    if (other && other.id !== buyerId && hasTag(await ghl.contact(other.id), alreadyTags)) {
       return hold('their phone is on a contact that already has access under a different email');
     }
     if (other) phone = null;
@@ -76,21 +96,23 @@ async function inviteFor(deps, row, sub, program) {
   const buyer = await ghl.contact(row.contact_id);
   if (!buyer) return hold("the buyer's contact is gone from GHL");
   if (!hasTag(buyer, [program.signedTag])) {
-    // The signed tag is only added while the deal waits in Won Pending Contract. A deal moved to Won by
-    // hand never gets it, and would leave the second parent waiting with nobody told.
+    // The signed tag is only added while the deal waits in Won Pending Contract. A deal moved to the Won
+    // stage by hand never gets it, and would leave the second parent waiting with nobody told. (Status Won
+    // alone says nothing: closers mark deals Won on the call.)
     const deal = await ghl.opportunity(row.deal_id);
-    const won = deal && (deal.status === 'won' || deal.pipelineStageId === cfg.ghl.stages.won);
-    const at = Date.parse(deal?.lastStageChangeAt || deal?.lastStatusChangeAt || '');
-    if (won && now(deps) - at > HOUR) return hold("the deal is Won but the buyer isn't tagged as signed, so the app can't tell if the agreement was signed");
+    const at = Date.parse(deal?.lastStageChangeAt || row.submitted_at);
+    if (deal?.pipelineStageId === cfg.ghl.stages.won && now(deps) - at > HOUR) return hold("the deal is Won but the buyer isn't tagged as signed, so the app can't tell if the agreement was signed");
     return null;
   }
   const partner = sub.partner;
-  if (!partner.email) return hold('the form has no email for them');
-  const found = await spouseContact(ghl, row.contact_id, partner, program.spouse);
+  // A buyer who signed for themselves gets their own onboarding.
+  const alreadyTags = [...program.spouse.alreadyTags, program.signedTag];
+  if (!partner.email) return hold('the form has no email for them. Open the submitted form and add it');
+  const found = await spouseContact(ghl, row.contact_id, partner, alreadyTags);
   if (found.status) return found;
   const { contact } = found;
   if (!contact?.id) return hold("their contact couldn't be read back from GHL");
-  if (hasTag(contact, program.spouse.alreadyTags)) return { status: 'already', contactId: contact.id };
+  if (hasTag(contact, alreadyTags)) return { status: 'already', contactId: contact.id };
   if (!found.created && optedOut(contact)) return hold('they opted out of messages, and the welcome would turn messages back on');
   // Saved before the tag, so a crash in between still leaves a trace of which contact it was.
   await store.update(row.id, { spouse_contact_id: contact.id });
@@ -100,38 +122,61 @@ async function inviteFor(deps, row, sub, program) {
   return { status: 'invited', contactId: contact.id };
 }
 
-function heldText(cfg, row, sub, reason, ghl) {
+const slackSafe = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+function heldText(cfg, row, sub, r, ghl) {
   const mention = cfg.missingForms?.mention ? `<@${cfg.missingForms.mention}> ` : '';
-  const name = [sub.partner.firstName, sub.partner.lastName].filter(Boolean).join(' ') || sub.partner.email || 'The second parent';
-  return `${mention}*${name}* (second parent of <${ghl.contactUrl(row.contact_id)}|${row.name || row.email || 'this buyer'}>) hasn't been invited to ${cfg.programs.find((p) => p.key === row.program_key)?.name}: ${reason}. The app checks again every hour.`;
+  const name = slackSafe([sub.partner.firstName, sub.partner.lastName].filter(Boolean).join(' ') || sub.partner.email || 'The second parent');
+  const buyer = slackSafe(row.name || row.email || 'this buyer').replace(/\|/g, ' ');
+  const next = r.status === 'expired' ? 'The app has stopped checking.' : 'The app checks again every hour.';
+  return `${mention}*${name}* (second parent of <${ghl.contactUrl(row.contact_id)}|${buyer}>) hasn't been invited to ${cfg.programs.find((p) => p.key === row.program_key)?.name}: ${r.reason}. ${next}`;
 }
 
+const PERMANENT = (e) => e instanceof GhlError && e.status >= 400 && e.status < 500 && ![401, 403, 408, 429].includes(e.status);
+
 // Called by the hourly cron. A held form is checked again each hour, and posted about once per reason.
+// Least recently checked first, and it stops after BUDGET_MS so a slow GHL can't use up the whole run.
 export async function inviteSpouses(deps) {
   const { cfg, ghl, store } = deps;
-  if (!spouseInvitesOn(cfg)) return 'off';
-  const out = { invited: 0, already: 0, held: 0, waiting: 0, failed: 0 };
-  const watchFrom = new Date(Math.max(Date.parse(cfg.spouseInvitesFrom), now(deps) - SPOUSE_WATCH_DAYS * 24 * HOUR)).toISOString();
-  for (const row of await store.spousesToInvite(watchFrom)) {
+  if (!spouseInvitesOn(cfg, now(deps))) return 'off';
+  const out = { invited: 0, already: 0, held: 0, waiting: 0, expired: 0, failed: 0 };
+  const started = Date.now();
+  for (const { id } of await store.spousesToInvite()) {
+    if (Date.now() - started > BUDGET_MS) { out.stoppedEarly = true; break; }
+    let row = null;
     try {
-      const sub = typeof row.submission === 'string' ? JSON.parse(row.submission) : row.submission || {};
+      // null when another run has it, or it was invited or removed since the list was read.
+      row = await store.claimSpouse(id);
+      if (!row) continue;
+      const sub = submissionOf(row);
       const program = cfg.programs.find((p) => p.key === row.program_key);
       if (!sub.partner || !program?.spouse) continue;
-      const r = await inviteFor(deps, row, sub, program);
+      let r;
+      try { r = await inviteFor(deps, row, sub, program); } catch (e) {
+        // GHL refused for good (a bad email, a deleted deal): retrying can't fix it, so a person is told.
+        if (!PERMANENT(e)) throw e;
+        console.error('spouse invite refused', id, e);
+        r = hold(`GHL refused it (error ${e.status})`);
+      }
+      const late = now(deps) - Date.parse(row.submitted_at) > SPOUSE_WATCH_DAYS * 24 * HOUR;
+      if (late && (!r || r.status === 'held')) {
+        r = { status: 'expired', reason: r?.reason || `the buyer hadn't signed ${SPOUSE_WATCH_DAYS} days after the form` };
+      }
       if (!r) { out.waiting++; continue; }
-      if (r.status === 'held') {
-        out.held++;
-        if (row.spouse_status === 'held' && row.spouse_reason === r.reason) continue;
-        if (cfg.missingForms?.slackChannel) await deps.slack.post({ channel: cfg.missingForms.slackChannel, text: heldText(cfg, row, sub, r.reason, ghl) });
-        await store.update(row.id, { spouse_status: 'held', spouse_reason: r.reason });
+      out[r.status]++;
+      if (r.status === 'held' || r.status === 'expired') {
+        if (row.spouse_status === r.status && row.spouse_reason === r.reason) continue;
+        if (cfg.missingForms?.slackChannel) await deps.slack.post({ channel: cfg.missingForms.slackChannel, text: heldText(cfg, row, sub, r, ghl) });
+        await store.update(id, { spouse_status: r.status, spouse_reason: r.reason });
         continue;
       }
-      out[r.status]++;
-      await store.update(row.id, { spouse_status: r.status, spouse_reason: null, spouse_contact_id: r.contactId, spouse_invited_at: new Date(now(deps)).toISOString() });
+      await store.update(id, { spouse_status: r.status, spouse_reason: null, spouse_contact_id: r.contactId, spouse_invited_at: new Date(now(deps)).toISOString() });
     } catch (e) {
       // GHL or Slack down: the next hourly run tries this one again; the others still go.
       out.failed++;
-      console.error('spouse invite failed', row.id, e);
+      console.error('spouse invite failed', id, e);
+    } finally {
+      // If this fails too, the claim runs out by itself (db.js).
+      if (row) await store.update(id, { spouse_claimed_until: null }).catch((e) => console.error('spouse claim not released', id, e));
     }
   }
   return out;

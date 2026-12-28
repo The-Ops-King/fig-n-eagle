@@ -33,7 +33,7 @@ function sql() {
 
 const COLUMNS = new Set(['status', 'reason', 'attempts', 'error', 'contact_id', 'deal_id', 'closer_user_id',
   'submitted_at', 'submission', 'program_key', 'agreement_requested_at', 'agreement_error',
-  'spouse_status', 'spouse_reason', 'spouse_contact_id', 'spouse_invited_at']);
+  'spouse_status', 'spouse_reason', 'spouse_contact_id', 'spouse_invited_at', 'spouse_claimed_until']);
 
 // The store the service uses. Tests swap in memoryStore() with the same methods.
 export function neonStore(client) {
@@ -168,10 +168,24 @@ export function neonStore(client) {
       return q`SELECT id FROM payments WHERE client = ${client} AND status = 'submitted' AND agreement_requested_at IS NULL
         AND submitted_at > now() - make_interval(hours => ${hours}::int) AND submitted_at < now() - interval '5 minutes' ORDER BY submitted_at`;
     },
-    // Submitted forms with a second parent who isn't invited yet (spouse.js), submitted since an ISO time.
-    async spousesToInvite(since) {
-      return q`SELECT * FROM payments WHERE client = ${client} AND status = 'submitted' AND submitted_at >= ${since}::timestamptz
-        AND (spouse_status IS NULL OR spouse_status = 'held') ORDER BY submitted_at`;
+    // Submitted forms whose second parent is still to be invited (spouse.js), least recently checked first.
+    async spousesToInvite() {
+      return q`SELECT id FROM payments WHERE client = ${client} AND status = 'submitted' AND spouse_status IN ('waiting', 'held')
+        ORDER BY spouse_checked_at NULLS FIRST, submitted_at`;
+    },
+    // The row, for the one caller who may invite now; null for everyone else. A claim a crashed run left behind ends after 10 minutes.
+    async claimSpouse(id) {
+      const rows = await q`UPDATE payments SET spouse_checked_at = now(), spouse_claimed_until = now() + interval '10 minutes'
+        WHERE id = ${id} AND client = ${client} AND status = 'submitted' AND spouse_status IN ('waiting', 'held')
+        AND (spouse_claimed_until IS NULL OR spouse_claimed_until < now()) RETURNING *`;
+      return rows[0] || null;
+    },
+    // Changes the second parent on a submitted form. false when they were already invited or are being invited right now.
+    async saveSpouse(id, submission, spouseStatus) {
+      const rows = await q`UPDATE payments SET submission = ${JSON.stringify(submission)}::jsonb, spouse_status = ${spouseStatus}, spouse_reason = NULL
+        WHERE id = ${id} AND client = ${client} AND status = 'submitted' AND (spouse_status IS NULL OR spouse_status IN ('waiting', 'held'))
+        AND (spouse_claimed_until IS NULL OR spouse_claimed_until < now()) RETURNING id`;
+      return rows.length > 0;
     },
     async retryable(maxAttempts) {
       return q`SELECT * FROM payments WHERE client = ${client} AND status IN ('received', 'error')

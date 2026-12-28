@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { processPayment, submitForm, runCron, formState, FormError } from '../lib/service.js';
+import { processPayment, submitForm, saveSpouse, homeState, runCron, formState, FormError } from '../lib/service.js';
 import { inviteSpouses, e164 } from '../lib/spouse.js';
-import { ghlClient } from '../lib/ghl.js';
+import { ghlClient, GhlError } from '../lib/ghl.js';
 import { loadConfig } from '../lib/config.js';
 import { normalizePayment } from '../lib/whop.js';
 import { testConfig, fakeGhl, memoryStore, paymentEvent } from './fakes.js';
@@ -43,7 +43,7 @@ async function setup({ buyer = {}, others = [], cfg = config(), body = {}, slack
 
 test('nothing happens until the buyer signs, then the second parent gets a contact and the spouse tag, once', async () => {
   const x = await setup();
-  assert.equal(x.result.spouseInvite, true);
+  assert.equal(x.result.spouse.status, 'waiting');
   assert.equal((await inviteSpouses(x.deps)).waiting, 1);
   assert.equal(x.calls().length, 0);
   await x.sign();
@@ -98,7 +98,7 @@ test('an existing contact is tagged and its details are left alone', async () =>
 });
 
 test('someone already invited (old form, or already in the program) is not invited again', async () => {
-  for (const tag of [SPOUSE, '5k']) {
+  for (const tag of [SPOUSE, '5k', SIGNED]) {
     const x = await setup({ others: [{ id: 'c9', email: 'john@example.com', tags: [tag] }] });
     await x.sign();
     assert.equal((await inviteSpouses(x.deps)).already, 1);
@@ -141,27 +141,27 @@ test('a deal moved to Won by hand without the signed tag is flagged, not invited
   assert.equal((await inviteSpouses(x.deps)).invited, 1);
 });
 
-test('the form asks for an email, and refuses the buyer\'s own', async () => {
-  for (const [body, why] of [[{ partnerEmail: '' }, /Enter the second parent's email/], [{ partnerFirstName: '' }, /first name/], [{ partnerEmail: 'Jane@example.com' }, /is the buyer's email/]]) {
+test('the form asks for a first name, and refuses the buyer\'s own', async () => {
+  for (const [body, why] of [[{ partnerEmail: 'nope' }, /name@example.com/], [{ partnerFirstName: '', partnerEmail: '' }, /first name/], [{ partnerFirstName: '' }, /first name/], [{ partnerEmail: 'Jane@example.com' }, /same as the buyer's/]]) {
     const x = await setup({ submit: false });
     await assert.rejects(submitForm(x.deps, 'pay_1', form(body)), (e) => e instanceof FormError && e.errors.length === 1 && why.test(e.errors[0]));
     assert.equal(x.ghl.calls.length, 0);
   }
   const none = await setup({ body: { partnerFirstName: '', partnerLastName: '', partnerEmail: '', partnerPhone: '' } });
-  assert.equal(none.result.spouseInvite, false);
+  assert.equal(none.result.spouse.status, null);
   await none.sign();
   assert.equal((await inviteSpouses(none.deps)).invited, 0);
 });
 
 test('a signed tag from an earlier purchase is cleared on submit', async () => {
-  const x = await setup({ buyer: { tags: [SIGNED] } });
-  assert.deepEqual(x.ghl.calls[0], ['removeTags', 'c1', ['program-capability', SIGNED]]);
+  const x = await setup({ buyer: { tags: ['Signed-Live'] } });
+  assert.deepEqual(x.ghl.calls[0], ['removeTags', 'c1', ['program-capability', 'Signed-Live']]);
   assert.equal((await inviteSpouses(x.deps)).waiting, 1);
 });
 
 test('Capability second parents are saved, not invited', async () => {
   const x = await setup({ body: { programKey: 'cap', partnerEmail: '' } });
-  assert.equal(x.result.spouseInvite, false);
+  assert.deepEqual([x.result.spouse.covered, x.result.spouse.status, x.result.spouse.canEdit], [false, null, false]);
   await x.sign();
   const r = await inviteSpouses(x.deps);
   assert.deepEqual([r.invited, r.held], [0, 0]);
@@ -174,8 +174,11 @@ test('off by default, and forms submitted before the switch are left alone', asy
   await off.sign();
   assert.equal(await inviteSpouses(off.deps), 'off');
   const early = await setup({ cfg: config({ spouseInvitesFrom: '2026-12-30T00:00:00Z' }) });
+  assert.equal(early.result.spouse.on, false); // the page promises nothing before the switch time either
   await early.sign();
+  early.later(24 * HOUR);
   assert.equal((await inviteSpouses(early.deps)).invited, 0);
+  await assert.rejects(saveSpouse(early.deps, 'pay_1', form()), /can't be changed here/);
 });
 
 test('a failure is retried without a second invite or a lost alert', async () => {
@@ -195,6 +198,7 @@ test('a failure is retried without a second invite or a lost alert', async () =>
 });
 
 test('phones', () => {
+  assert.deepEqual(['+1 555 010 0142 x23', '555-010-0142 ext. 9'].map(e164), ['+15550100142', '+15550100142']);
   assert.deepEqual(['+1 801 404 4481', '801-404-4481', '1 801 404 4481', '+44 7700 900123', '404 4481', '', null].map(e164),
     ['+18014044481', '+18014044481', '+18014044481', '+447700900123', null, null, null]);
 });
@@ -212,4 +216,85 @@ test('the live config is valid and still off', () => {
   const cfg = loadConfig('fig-n-eagle');
   assert.equal(cfg.spouseInvitesFrom, undefined);
   assert.equal(cfg.programs.find((p) => p.key === 'live').spouse.tag, 'spouse: mentor family live');
+});
+
+test('no email yet: held once signed, then invited after the closer adds it on the submitted form', async () => {
+  const x = await setup({ body: { partnerEmail: '' } });
+  assert.equal((await homeState(x.deps)).done[0].spouseTodo, true);
+  await x.sign();
+  assert.equal((await inviteSpouses(x.deps)).held, 1);
+  assert.match(x.posts[0].text, /no email for them/);
+  await assert.rejects(saveSpouse(x.deps, 'pay_1', form({ partnerEmail: 'jane@example.com' })), /same as the buyer's/);
+  const r = await saveSpouse(x.deps, 'pay_1', form());
+  assert.deepEqual([r.spouse.status, r.spouse.partner.email], ['waiting', 'john@example.com']);
+  assert.equal((await inviteSpouses(x.deps)).invited, 1);
+  assert.equal(x.identity(), x.before);
+  assert.equal((await homeState(x.deps)).done[0].spouseTodo, false);
+  await assert.rejects(saveSpouse(x.deps, 'pay_1', form({ partnerEmail: 'b@example.com' })), /can't be changed here/);
+});
+
+test('a wrong email can be corrected, and a second parent added or removed, before the invite', async () => {
+  const x = await setup({ body: { partnerEmail: 'typo@example.com' } });
+  await saveSpouse(x.deps, 'pay_1', form());
+  await x.sign();
+  await inviteSpouses(x.deps);
+  assert.equal(x.ghl.s.contacts.at(-1).email, 'john@example.com');
+  const blank = { partnerFirstName: '', partnerLastName: '', partnerEmail: '', partnerPhone: '' };
+  const y = await setup({ body: blank });
+  await y.sign();
+  await saveSpouse(y.deps, 'pay_1', form());
+  await saveSpouse(y.deps, 'pay_1', blank);
+  assert.equal((await inviteSpouses(y.deps)).invited, 0);
+  await saveSpouse(y.deps, 'pay_1', form());
+  assert.equal((await inviteSpouses(y.deps)).invited, 1);
+  assert.ok(y.calls().filter((c) => c[0] === 'updateContact').every((c) => c[1] === 'c1' && Object.keys(c[2]).join() === 'customFields'));
+});
+
+test('GHL refusing for good is posted once, not retried in silence; an outage is just retried', async () => {
+  for (const [method, status, held] of [['createContact', 422, 1], ['addTags', 400, 1], ['createContact', 500, 0], ['createContact', 429, 0]]) {
+    const x = await setup();
+    await x.sign();
+    x.ghl[method] = async () => { throw new GhlError(status, {}, '/x'); };
+    await inviteSpouses(x.deps);
+    const r = await inviteSpouses(x.deps);
+    assert.deepEqual([r.held, r.failed, x.posts.length], [held, 1 - held, held], `${method} ${status}`);
+  }
+  const gone = await setup();
+  gone.ghl.opportunity = async () => { throw new GhlError(404, {}, '/opportunities/d1'); };
+  assert.equal((await inviteSpouses(gone.deps)).held, 1);
+});
+
+test('two runs at the same time invite once and post once', async () => {
+  const x = await setup({ others: [{ id: 'c9', email: 'john@example.com' }] });
+  await x.sign();
+  await Promise.all([inviteSpouses(x.deps), inviteSpouses(x.deps)]);
+  assert.equal(x.tagged().length, 1);
+  const y = await setup({ body: { partnerEmail: '' } });
+  await y.sign();
+  await Promise.all([inviteSpouses(y.deps), inviteSpouses(y.deps)]);
+  assert.equal(y.posts.length, 1);
+});
+
+test('status Won while waiting for the contract is not flagged', async () => {
+  const x = await setup();
+  Object.assign(x.ghl.s.deals[0], { status: 'won', lastStageChangeAt: new Date(NOW).toISOString() });
+  x.later(48 * HOUR);
+  assert.equal((await inviteSpouses(x.deps)).waiting, 1);
+  assert.equal(x.posts.length, 0);
+});
+
+test('not signed after 90 days: posted once, then left alone', async () => {
+  const x = await setup();
+  x.later(91 * 24 * HOUR);
+  assert.equal((await inviteSpouses(x.deps)).expired, 1);
+  await inviteSpouses(x.deps);
+  assert.equal(x.posts.length, 1);
+  assert.match(x.posts[0].text, /hadn't signed 90 days after the form\. The app has stopped checking/);
+});
+
+test('names are escaped in Slack', async () => {
+  const x = await setup({ body: { partnerFirstName: '<!channel>', partnerEmail: '' } });
+  await x.sign();
+  await inviteSpouses(x.deps);
+  assert.match(x.posts[0].text, /&lt;!channel&gt;/);
 });

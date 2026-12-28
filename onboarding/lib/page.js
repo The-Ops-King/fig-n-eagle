@@ -102,7 +102,7 @@ const fmt = (iso, timeZone) => (iso ? new Intl.DateTimeFormat('en-US', { timeZon
 export function renderHome({ open, done }, { token, timeZone }) {
   const link = (id) => `/api/form?t=${encodeURIComponent(token)}&p=${encodeURIComponent(id)}`;
   const item = (x, isDone) => `<a class="pay${isDone ? ' done' : ''}" href="${esc(link(x.id))}">
-  <div><strong>${esc(x.name || x.email || 'Unknown buyer')}</strong>${x.status === 'error' ? '<span class="tag">needs a look</span>' : ''}
+  <div><strong>${esc(x.name || x.email || 'Unknown buyer')}</strong>${x.status === 'error' ? '<span class="tag">needs a look</span>' : ''}${x.spouseTodo ? '<span class="tag">second parent not invited</span>' : ''}
   <br><small>${esc([x.program, x.email, isDone ? `submitted ${fmt(x.submittedAt, timeZone)}` : (x.closer ? `closer ${x.closer}` : 'no closer matched')].filter(Boolean).join(' · '))}</small></div>
   <div class="amt">${esc(x.amountCents == null ? '' : money(x.amountCents))}<br><small>${esc(x.manual ? 'no payment on file' : `paid ${fmt(x.paidAt, timeZone)}`)}</small></div></a>`;
   const body = `
@@ -148,13 +148,58 @@ const CLIENT_JS = String.raw`
   const fmtDay = (iso) => iso ? new Intl.DateTimeFormat('en-US', { timeZone: S.timeZone, month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(iso)) : 'Unknown';
   const dollars = (c) => (c == null ? '' : (c / 100).toFixed(c % 100 ? 2 : 0));
 
+  // What happens to the second parent of a submitted form.
+  function spouseText(s) {
+    const p = s.partner;
+    if (!s.on || (!s.covered && !p)) return null;
+    if (!p) return 'No second parent was added.';
+    const name = p.firstName || p.email || 'The second parent';
+    if (s.status === 'invited') return name + ' was sent a login and welcome at ' + p.email + ' on ' + fmtDay(s.invitedAt) + '.';
+    if (s.status === 'already') return name + ' already had access, so nothing new was sent.';
+    if (s.status === 'expired') return name + ' was not invited: ' + s.reason + '. Ask Tyler or David.';
+    if (!s.covered || !s.status) return name + "'s details are saved, but this form doesn't invite them" + (s.programName ? ' to ' + s.programName : '') + '. Ask Tyler or David if they need access.';
+    if (!p.email) return name + " won't get a login until you add their email.";
+    if (s.status === 'held') return name + " hasn't been invited yet: " + s.reason + '. The app checks again every hour.';
+    return 'Within an hour after the buyer signs, ' + name + ' gets their own login and welcome email at ' + p.email + '.';
+  }
+  const spouseBox = (s) => { const t = spouseText(s); return t && h('div', { class: s.partner && (s.status === 'held' || s.status === 'expired' || (s.covered && !s.partner.email)) ? 'msg warn' : 'preview', style: 'margin:12px 0' }, t); };
+
+  function spouseCard(s) {
+    if (!s.on || (!s.covered && !s.partner)) return null;
+    const card = h('div', { class: 'card' });
+    const x = s.partner || {};
+    const val = { partnerFirstName: x.firstName || '', partnerLastName: x.lastName || '', partnerEmail: x.email || '', partnerPhone: x.phone || '' };
+    let editing = false, sending = false, errors = [], view = s;
+    const input = (label, key, type) => h('div', { class: 'field' }, h('label', { for: key }, label), h('input', { id: key, type: type || 'text', value: val[key], oninput: (e) => { val[key] = e.target.value; } }));
+    async function save() {
+      sending = true; errors = []; draw();
+      try {
+        view = (await api('/api/form/spouse?p=' + encodeURIComponent(S.paymentId), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(val) })).spouse;
+        editing = false;
+      } catch (e) { errors = e.errors || [e.message]; }
+      sending = false; draw();
+    }
+    function draw() {
+      card.replaceChildren(...[h('h2', null, 'Second parent'), spouseBox(view),
+        !view.canEdit ? null : !editing
+          ? h('button', { type: 'button', class: 'ghost', onclick: () => { editing = true; draw(); } }, view.partner ? 'Change second parent' : 'Add second parent')
+          : h('div', null,
+            h('div', { class: 'grid' }, input('First name', 'partnerFirstName'), input('Last name', 'partnerLastName'), input('Email', 'partnerEmail', 'email'), input('Phone', 'partnerPhone', 'tel')),
+            view.partner ? h('p', { class: 'hint', style: 'margin:0 0 12px' }, 'To remove them, erase everything and save.') : null,
+            errors.length ? h('div', { class: 'msg bad', style: 'margin:0 0 12px' }, h('ul', null, errors.map((e) => h('li', null, e)))) : null,
+            h('button', { type: 'button', class: 'primary', disabled: sending, onclick: save }, sending ? 'Saving' : 'Save second parent'))].filter(Boolean));
+    }
+    draw();
+    return card;
+  }
+
   if (S.submitted) {
     const s = S.submitted;
-    app.append(h('div', { class: 'card' },
-      h('h2', null, 'Already submitted'),
+    app.append(...[h('div', { class: 'card' }, h('h2', null, 'Already submitted')), spouseCard(s.spouse)].filter(Boolean));
+    app.firstChild.append(
       h('p', null, 'This form was submitted on ' + fmtDay(s.at) + '. The agreement goes out from GHL.'),
       h('div', { class: 'preview' }, s.terms || ''),
-      h('p', { class: 'hint' }, 'To change anything, ask Tyler or David: the agreement may already be with the client.')));
+      h('p', { class: 'hint' }, 'To change anything in the sale, ask Tyler or David: the agreement may already be with the client.'));
     return;
   }
 
@@ -171,7 +216,7 @@ const CLIENT_JS = String.raw`
   };
   // Second-parent inputs, named as the server expects them (partnerFirstName ...).
   const PARTNER = ['partnerFirstName', 'partnerLastName', 'partnerEmail', 'partnerPhone'];
-  const setPartner = (p) => PARTNER.forEach((k) => { v[k] = (p || {})[k[7].toLowerCase() + k.slice(8)] || ''; });
+  const setPartner = (p) => { PARTNER.forEach((k) => { v[k] = (p || {})[k[7].toLowerCase() + k.slice(8)] || ''; }); v.partnerPrefilled = PARTNER.some((k) => v[k]); };
   setPartner(S.partner);
   const OPTIONS = paymentOptions(S.options.payment);
   const options = () => OPTIONS;
@@ -209,17 +254,21 @@ const CLIENT_JS = String.raw`
   }
   const paidAtForText = () => (P ? P.paidAt : paidAtFromDate(v.paidDate));
 
+  let picking = 0;
   async function pickContact(c) {
+    const pick = ++picking; // a slower answer for a client picked earlier is dropped
+    // A different client means a different family: their saved partner, not the previous one.
+    setPartner(null);
     v.contact = c; v.results = null; v.deals = []; v.dealId = null; render();
     try {
       const { deals, partner, closerId, closer } = await api('/api/form/deals?contactId=' + encodeURIComponent(c.id));
+      if (pick !== picking) return;
       v.deals = deals;
       if (closer && !S.options.closers.some((u) => u.id === closer.id)) S.options.closers.push(closer);
       if (closerId) v.closerId = closerId;
-      // A different client means a different family: show their saved partner, not the previous one.
-      setPartner(partner);
+      if (!PARTNER.some((k) => v[k])) setPartner(partner); // unless the closer already started typing
       if (deals.length === 1) chooseDeal(deals[0]); else render();
-    } catch (e) { v.errors = [e.message]; render(); }
+    } catch (e) { if (pick !== picking) return; v.errors = [e.message]; render(); }
   }
   function chooseDeal(d) {
     v.dealId = d.id;
@@ -404,13 +453,14 @@ const CLIENT_JS = String.raw`
     if (!S.options.spouseInvites) return "Saved to the contact's Partner fields. The paying parent is the one who signs.";
     if (!program) return 'The paying parent is the one who signs. Pick the program to see what the second parent gets.';
     return program.invitesSpouse
-      ? 'They get their own login and welcome email after the buyer signs. No separate spouse form needed.'
-      : "Saved to the contact's Partner fields. Second parents aren't invited automatically for " + program.name + '.';
+      ? 'We email this person their own login within an hour after the buyer signs, not right away. No separate spouse form needed. If you add someone, we need their first name and email.'
+      : "Their details are saved, but this form doesn't invite them to " + program.name + '. Ask Tyler or David if they need access.';
   }
   function partnerCard() {
     return h('div', { class: 'card' },
-      h('h2', null, 'Second parent (optional)'),
+      h('h2', null, 'Second parent: husband, wife or other parent (optional)'),
       partnerHintEl = h('p', { class: 'hint', style: 'margin:-8px 0 16px' }, partnerHint()),
+      v.partnerPrefilled ? h('div', { class: 'msg warn', style: 'margin:0 0 16px' }, "We filled this in from the client's record. Check it, and erase it if it's wrong.") : null,
       h('div', { class: 'grid' },
         field('First name', text('partnerFirstName')),
         field('Last name', text('partnerLastName')),
@@ -424,7 +474,8 @@ const CLIENT_JS = String.raw`
         h('h2', null, 'Submitted'),
         h('p', null, h('a', { href: '/api/form?t=' + encodeURIComponent(S.token) }, 'Back to all payments')),
         h('p', null, 'The deal is now Won Pending Contract, and GHL is sending the agreement to ' + ((v.contact && v.contact.email) || 'the client') + '.'),
-        v.done.spouseInvite ? h('p', null, 'After the buyer signs, ' + v.partnerFirstName.trim() + ' gets a login and welcome email at ' + v.partnerEmail.trim() + '. It can take up to an hour.') : null,
+        spouseBox(v.done.spouse),
+        v.done.spouse.canEdit ? h('p', null, h('a', { href: '/api/form?t=' + encodeURIComponent(S.token) + '&p=' + encodeURIComponent(v.done.paymentId) }, v.done.spouse.partner ? 'Change the second parent' : 'Add a second parent')) : null,
         h('div', { class: 'preview' }, v.done.terms),
         v.done.warnings && v.done.warnings.length ? h('div', { class: 'msg warn' }, v.done.warnings.join(' ')) : null));
       return;
