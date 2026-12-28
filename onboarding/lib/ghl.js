@@ -67,6 +67,20 @@ export function ghlClient(cfg, { fetchImpl = fetch, token = process.env[cfg.ghl.
       return contact || null;
     },
 
+    // The contact holding this phone (+15551234567), or null.
+    async contactByPhone(number) {
+      const q = new URLSearchParams({ locationId, number });
+      const { contact } = await call(`/contacts/search/duplicate?${q}`);
+      return contact || null;
+    },
+
+    // Always a new contact. GHL answers 400 (and saves nothing) when the email or phone is on another one.
+    async createContact(fields) {
+      const body = Object.fromEntries(Object.entries({ ...fields, locationId }).filter(([, v]) => v));
+      const { contact } = await call('/contacts/', { method: 'POST', body });
+      return contact;
+    },
+
     async contact(contactId) {
       try {
         const { contact } = await call(`/contacts/${contactId}`);

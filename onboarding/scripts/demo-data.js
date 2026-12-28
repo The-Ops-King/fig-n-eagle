@@ -8,8 +8,8 @@ export async function demoDeps({ now = Date.now() } = {}) {
   const cfg = testConfig({
     ghl: { ...base.ghl, closerCalendars: { groupIds: ['g_closers'], names: [] } },
     programs: [
-      { key: 'live', name: 'Mentor Family LIVE', tag: 'program-live', match: ['mentor family live'], whopProductIds: [] },
-      { key: 'capability', name: 'Capability Series', tag: 'program-capability', match: ['capability'], requiresCloser: true, whopProductIds: [] },
+      { key: 'live', name: 'Mentor Family LIVE', tag: 'program-live', signedTag: 'agreement-signed-live', spouse: { tag: 'spouse: mentor family live', alreadyTags: ['spouse: mentor family live'], from: '2026-12-01T00:00:00Z' }, match: ['mentor family live'], whopProductIds: [] },
+      { key: 'capability', name: 'Capability Series', tag: 'program-capability', signedTag: 'agreement-signed-capability', spouse: { tag: 'spouse: capability series', alreadyTags: ['spouse: capability series'], from: '2026-12-01T00:00:00Z' }, match: ['capability'], requiresCloser: true, whopProductIds: [] },
     ],
     paymentTypes: ['PIF', 'Klarna', 'Split-It', 'Clarity', '2- Pay', '3-Pay', '4-Pay $997', '$997 Deposit'],
     intervals: ['week', '2 weeks', 'month', '2 months'],

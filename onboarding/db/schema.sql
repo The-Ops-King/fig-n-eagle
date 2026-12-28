@@ -28,6 +28,14 @@ DROP INDEX IF EXISTS payments_open_forms;
 -- When the GHL agreement workflow was called for a submitted form (agreement.js), and why it last failed.
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS agreement_requested_at TIMESTAMPTZ;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS agreement_error TEXT;
+-- The second parent's invite (spouse.js): null = none | waiting (for the signature) |
+-- held (needs a person) | invited | already | expired (stopped checking).
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS spouse_status TEXT;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS spouse_reason TEXT;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS spouse_contact_id TEXT;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS spouse_invited_at TIMESTAMPTZ;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS spouse_checked_at TIMESTAMPTZ;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS spouse_claimed_until TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS payments_open ON payments (client, status) WHERE status IN ('received', 'error', 'open');
 CREATE INDEX IF NOT EXISTS payments_deal ON payments (client, deal_id);
 

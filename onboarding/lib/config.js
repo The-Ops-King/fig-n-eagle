@@ -13,6 +13,8 @@ export function loadConfig(client = process.env.ONBOARDING_CLIENT) {
   const cfg = JSON.parse(readFileSync(path.join(dir, `${client}.json`), 'utf8'));
   // Go-live is an env var (Vercel LAUNCHED_AT, then redeploy), so launching needs no code change.
   if (process.env.LAUNCHED_AT) cfg.launchedAt = process.env.LAUNCHED_AT.trim();
+  // Second-parent invites are switched on the same way, per program (the Vercel env var in spouse.fromEnv, then redeploy).
+  for (const { spouse } of cfg.programs || []) if (spouse?.fromEnv && process.env[spouse.fromEnv]) spouse.from = process.env[spouse.fromEnv].trim();
   validate(cfg);
   cache.set(client, cfg);
   return cfg;
@@ -32,6 +34,11 @@ export function validate(cfg) {
     need(!keys.has(p.key) && !keys.has(p.tag), `duplicate program key or tag ${p.key}`);
     keys.add(p.key);
     keys.add(p.tag);
+    need(!p.spouse || (p.signedTag && p.spouse.tag && Array.isArray(p.spouse.alreadyTags) && p.spouse.alreadyTags.includes(p.spouse.tag)),
+      `program ${p.key}: spouse needs a tag, alreadyTags (including that tag) and the program's signedTag`);
+    const from = p.spouse?.from;
+    need(from == null || (/^\d{4}-\d{2}-\d{2}T/.test(from) && Number.isFinite(Date.parse(from))),
+      `program ${p.key}: spouse.from (${p.spouse?.fromEnv}) must be an ISO date and time (2026-12-29T18:00:00Z)`);
     for (const id of p.whopProductIds) { need(!products.has(id), `Whop product ${id} is in two programs`); products.add(id); }
   }
   need(Array.isArray(cfg.paymentTypes) && cfg.paymentTypes.length, 'paymentTypes required');

@@ -10,6 +10,7 @@ import { retryAlerts } from './alerts.js';
 import { missingFormsReport } from './missing.js';
 import { requestAgreement, retryAgreements } from './agreement.js';
 import { sweepGhlPayments } from './ghlpay.js';
+import { inviteSpouses, spouseInvitesOn, spouseView, submissionOf, matchingTags } from './spouse.js';
 
 export const MAX_ATTEMPTS = 5;
 const HOUR = 3_600_000;
@@ -290,6 +291,9 @@ function dealView(deps, d, users) {
   };
 }
 
+// A second parent who can't be invited as the form stands.
+const spouseTodo = (s) => Boolean(s.canEdit && s.partner && (s.status === 'held' || !s.partner.email));
+
 // The first page: recent first payments still waiting for a form, newest first, and the last few done.
 export async function homeState(deps, { days = 30 } = {}) {
   const { cfg, ghl, store } = deps;
@@ -302,22 +306,27 @@ export async function homeState(deps, { days = 30 } = {}) {
       id: r.id, name: p.name, email: p.email, amountCents: p.amountCents, paidAt: p.paidAt,
       program: programOf(cfg, r, p)?.name || p.productTitle || null,
       closer: userName(users, r.closer_user_id), status: r.status, submittedAt: r.submitted_at || null,
-      manual: Boolean(raw.manual),
+      manual: Boolean(raw.manual), spouseTodo: spouseTodo(spouseView(cfg, r, now(deps))),
     };
   };
+  // The last 10, plus older ones whose second parent still needs something from the closer.
+  const recentDone = (list) => list.filter((x, i) => i < 10 || x.spouseTodo);
   const byPaid = (a, b) => Date.parse(b.paidAt || 0) - Date.parse(a.paidAt || 0);
   return {
     // Pre-launch rows are hidden right away; the hourly cron then closes them for good.
     open: rows.filter((r) => ['received', 'error', 'open'].includes(r.status) && !beforeLaunch(cfg, r.paid_at || r.received_at)).map(view).sort(byPaid),
-    done: rows.filter((r) => r.status === 'submitted').map(view).sort((a, b) => Date.parse(b.submittedAt) - Date.parse(a.submittedAt)).slice(0, 10),
+    done: recentDone(rows.filter((r) => r.status === 'submitted').map(view).sort((a, b) => Date.parse(b.submittedAt) - Date.parse(a.submittedAt))),
   };
 }
 
 // The closer dropdown lists the closers from GHL, plus the matched closer if they're no longer on a closer calendar.
-const formOptions = (cfg, scope, closerId = null) => {
+const formOptions = (deps, scope, closerId = null) => {
+  const { cfg } = deps;
+  const invites = (p) => spouseInvitesOn(p, now(deps));
   const list = scope.closers.some((u) => u.id === closerId) ? scope.closers : scope.closers.concat(scope.users.filter((u) => u.id === closerId));
   return {
-    programs: cfg.programs.map((p) => ({ key: p.key, name: p.name })),
+    programs: cfg.programs.map((p) => ({ key: p.key, name: p.name, invitesSpouse: invites(p) })),
+    spouseInvites: cfg.programs.some(invites),
     payment: paymentSettings(cfg),
     intervals: cfg.intervals || [],
     closers: list.map((u) => ({ id: u.id, name: userName(scope.users, u.id) })).sort((a, b) => a.name.localeCompare(b.name)),
@@ -328,7 +337,7 @@ const formOptions = (cfg, scope, closerId = null) => {
 export async function newFormState(deps) {
   return {
     status: 'new', submitted: null, payment: null, programKey: null, contact: null, deals: [], dealId: null,
-    closerId: null, partner: {}, options: formOptions(deps.cfg, await closerScope(deps)),
+    closerId: null, partner: {}, options: formOptions(deps, await closerScope(deps)),
   };
 }
 
@@ -351,7 +360,7 @@ export async function formState(deps, paymentId) {
     || (waiting && scope.closers.some((u) => u.id === deal?.assignedTo) ? deal.assignedTo : null);
   return {
     status: row.status,
-    submitted: row.status === 'submitted' ? { at: row.submitted_at, ...(typeof row.submission === 'string' ? JSON.parse(row.submission) : row.submission) } : null,
+    submitted: row.status === 'submitted' ? { at: row.submitted_at, ...submissionOf(row), spouse: spouseView(cfg, row, now(deps)) } : null,
     payment: {
       id: payment.id, name: payment.name, email: payment.email, phone: payment.phone,
       amountCents: payment.amountCents, paidAt: payment.paidAt,
@@ -363,7 +372,7 @@ export async function formState(deps, paymentId) {
     dealId: deal?.id || null,
     closerId,
     partner: partnerPrefill(cfg, contact, payment.metadata),
-    options: formOptions(cfg, scope, closerId),
+    options: formOptions(deps, scope, closerId),
   };
 }
 
@@ -436,12 +445,11 @@ export async function submitForm(deps, paymentId, body) {
     if (!paidAt) errors.push('Enter the date the payment was collected.');
   }
 
-  const trim = (x) => String(x || '').trim();
-  const partner = Object.fromEntries(PARTNER_KEYS.map((k) => [k, trim(body[partnerField(k)])]));
-  partner.email = partner.email.toLowerCase();
-  // The second parent is optional; whatever is entered must be usable.
-  if (partner.email && !EMAIL.test(partner.email)) errors.push("The second parent's email doesn't look right.");
+  const partner = readPartner(body);
   const hasPartner = Object.values(partner).some(Boolean);
+  const invites = spouseInvitesOn(program, now(deps));
+  const buyer = invites && body.contactId ? await ghl.contact(body.contactId) : null;
+  errors.push(...partnerErrors(partner, { invites, buyer }));
 
   const settings = paymentSettings(cfg);
   const option = paymentOptions(settings).find((o) => o.key === body.optionKey) || null;
@@ -486,6 +494,8 @@ export async function submitForm(deps, paymentId, body) {
   // The agreement workflow starts on the stage change and picks the agreement by the program tag,
   // so the tag goes on first. Other programs' tags come off so the client never carries two.
   const otherTags = cfg.programs.filter((p) => p.key !== program.key).map((p) => p.tag);
+  // A signed tag left from an earlier purchase would invite the second parent before this agreement is signed.
+  if (invites) otherTags.push(...matchingTags(buyer, [program.signedTag]));
   if (otherTags.length) await ghl.removeTags(body.contactId, otherTags);
   await ghl.addTags(body.contactId, [program.tag]);
 
@@ -513,7 +523,7 @@ export async function submitForm(deps, paymentId, body) {
     `Closer form submitted (onboarding app).`,
     `Program: ${program.name}. Payment option: ${option.label}${plan.paymentType ? ` (${plan.paymentType})` : ''}. Plan: ${planLabel(plan.rows)}.`,
     terms,
-    !hasPartner ? 'No second parent entered.' : `Second parent: ${[partner.firstName, partner.lastName].filter(Boolean).join(' ')}, ${partner.email}${partner.phone ? `, ${partner.phone}` : ''}.`,
+    !hasPartner ? 'No second parent entered.' : `Second parent: ${[partner.firstName, partner.lastName].filter(Boolean).join(' ')}, ${partner.email || 'no email yet'}${partner.phone ? `, ${partner.phone}` : ''}.`,
     `Closer: ${closerName}. ${manual ? 'No payment on file. Entered by the closer.' : payment.metadata.source === 'ghl' ? `GHL payment ${payment.metadata.ghl_transaction_id} (${payment.metadata.checkout}).` : `Whop payment ${payment.id}.`}`,
   ].join('\n');
   await ghl.addNote(body.contactId, note).catch((e) => console.error('note failed', e));
@@ -526,10 +536,50 @@ export async function submitForm(deps, paymentId, body) {
   await store.update(paymentId, {
     status: 'submitted', submitted_at: new Date(now(deps)).toISOString(), submission,
     contact_id: body.contactId, deal_id: deal.id, program_key: program.key, closer_user_id: closer.id,
+    spouse_status: invites && hasPartner ? 'waiting' : null,
   });
   // Last, once everything the agreement needs is saved in GHL. A failure here is retried by the cron.
   const agreement = await requestAgreement(deps, paymentId);
-  return { ok: true, paymentId, terms, warnings: plan.warnings, agreement };
+  return { ok: true, paymentId, terms, warnings: plan.warnings, agreement, spouse: spouseView(cfg, await store.get(paymentId), now(deps)) };
+}
+
+// The second parent is optional; whatever is entered must be usable.
+function readPartner(body) {
+  const partner = Object.fromEntries(PARTNER_KEYS.map((k) => [k, String(body[partnerField(k)] || '').trim()]));
+  partner.email = partner.email.toLowerCase();
+  return partner;
+}
+function partnerErrors(partner, { invites, buyer }) {
+  if (partner.email && !EMAIL.test(partner.email)) return ["Check the second parent's email. It should look like name@example.com."];
+  if (!invites || !Object.values(partner).some(Boolean)) return [];
+  const errors = [];
+  if (!partner.firstName) errors.push("Add the second parent's first name. If there's no second parent, erase everything in that section.");
+  // Also catches a buyer whose contact was overwritten with the second parent's details.
+  if (partner.email && String(buyer?.email || '').toLowerCase() === partner.email) {
+    errors.push("The second parent's email is the same as the buyer's. Type the second parent's own email. If it already is, the buyer's contact has the wrong email: tell Tyler or David.");
+  }
+  return errors;
+}
+
+// Adds, corrects or removes the second parent on a submitted form, until they are invited.
+export async function saveSpouse(deps, paymentId, body) {
+  const { cfg, ghl, store } = deps;
+  const row = await store.get(paymentId);
+  if (!row || row.status !== 'submitted') throw new FormError(['This form no longer exists.'], 404);
+  if (!spouseView(cfg, row, now(deps)).canEdit) throw new FormError(["The second parent can't be changed here anymore. Ask Tyler or David."], 409);
+  const partner = readPartner(body);
+  const has = Object.values(partner).some(Boolean);
+  const errors = partnerErrors(partner, { invites: true, buyer: await ghl.contact(row.contact_id) });
+  if (errors.length) throw new FormError(errors);
+  const saved = await store.saveSpouse(paymentId, { ...submissionOf(row), partner: has ? partner : null }, has ? 'waiting' : null);
+  if (!saved) throw new FormError(['The second parent is being invited right now. Reload this page in a minute.'], 409);
+  const cf = cfg.ghl.contactFields || {};
+  const customFields = Object.fromEntries(PARTNER_KEYS.filter((k) => cf[partnerField(k)]).map((k) => [cf[partnerField(k)], partner[k]]));
+  await ghl.updateContact(row.contact_id, { customFields });
+  await ghl.addNote(row.contact_id, has
+    ? `Second parent changed on the closer form: ${[partner.firstName, partner.lastName].filter(Boolean).join(' ')}, ${partner.email || 'no email yet'}${partner.phone ? `, ${partner.phone}` : ''}.`
+    : 'Second parent removed on the closer form.').catch((e) => console.error('note failed', e));
+  return { ok: true, spouse: spouseView(cfg, await store.get(paymentId), now(deps)) };
 }
 
 // ---------------------------------------------------------------- workflow 5: retries
@@ -551,5 +601,7 @@ export async function runCron(deps) {
   // Its own failure shouldn't stop the retries above; it tries again next hour.
   const closers = await refreshClosers(deps).catch((e) => { console.error('closer refresh failed', e); return `error: ${e.message}`; });
   const missingForms = await missingFormsReport(deps).catch((e) => { console.error('missing forms report failed', e); return `error: ${e.message}`; });
-  return { closed, ghlPayments, retried, alerts, agreements, closers, missingForms };
+  // Last: it can make many GHL calls, and must not keep the others from running.
+  const spouses = await inviteSpouses(deps).catch((e) => { console.error('spouse invites failed', e); return `error: ${e.message}`; });
+  return { closed, ghlPayments, retried, alerts, agreements, spouses, closers, missingForms };
 }
