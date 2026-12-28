@@ -130,6 +130,21 @@ test('a membership canceled right away posts; taking back a cancellation nobody 
   assert.equal(slack.posts.length, 1);
 });
 
+test('a cancellation names the buyer from the stored Whop payment on that membership', async () => {
+  const { deps, store, slack, receive } = setup();
+  const pay = paymentEvent();
+  pay.data.membership = { id: 'mem_1' };
+  pay.data.user = { ...(pay.data.user || {}), id: 'user_1' };
+  await store.insertPayment(normalizePayment(pay), JSON.stringify(pay));
+  assert.equal(await receive(membership({}, { cancel_at_period_end: false })), 'posted');
+  const lines = slack.posts[0].text.split('\n');
+  assert.equal(lines[1], 'Jane Doe · jane@example.com');
+  assert.match(lines[2], /^Mentor Family LIVE · renews at \$997\.00 · last paid \$3,500\.00 on Dec 15, 2026$/);
+  assert.equal(lines.at(-1), 'Whop: mem_1 · user_1');
+  // Another business: no stored payments, so the ids are all there is.
+  assert.deepEqual(await (await import('../lib/alerts.js')).paymentInfo({ ...deps, source: { own: false } }, null, normalizeAlert(membership())), {});
+});
+
 test('only membership updates about cancelling are alerts', () => {
   assert.equal(isAlertEvent(membership({}, { cancel_at_period_end: false })), true);
   assert.equal(isAlertEvent(membership({ status: 'canceled' }, { status: 'active' })), true);

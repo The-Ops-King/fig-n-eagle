@@ -69,6 +69,12 @@ export function memoryStore() {
       return true;
     },
     async get(id) { return rows.get(id) ? { ...rows.get(id) } : null; },
+    async paymentForMembership(membershipId, userId) {
+      const body = (r) => (typeof r.raw === 'string' ? JSON.parse(r.raw) : r.raw)?.data || {};
+      const all = [...rows.values()].filter((r) => !r.id.startsWith('ghl_')).sort((a, b) => String(b.paid_at || '').localeCompare(String(a.paid_at || '')));
+      return all.find((r) => membershipId && (body(r).membership?.id === membershipId || body(r).membership_id === membershipId))
+        || all.find((r) => userId && (body(r).user?.id === userId || body(r).user_id === userId)) || null;
+    },
     async update(id, patch) { Object.assign(rows.get(id), patch); },
     async formForContact(contactId, programKey, exceptId) { return [...rows.values()].find((r) => r.contact_id === contactId && r.program_key === programKey && r.id !== exceptId && ['open', 'submitted', 'error'].includes(r.status)) || null; },
     async formForDeal(dealId, exceptId) { return [...rows.values()].find((r) => r.deal_id === dealId && r.id !== exceptId && ['open', 'submitted'].includes(r.status)) || null; },

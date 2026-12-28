@@ -122,9 +122,13 @@ const day = (iso, tz) => new Intl.DateTimeFormat('en-US', { timeZone: tz, month:
 const line = (...parts) => parts.filter(Boolean).join(' · ');
 
 // What we know about the payment from our own records (every payment.succeeded is stored).
-export async function paymentInfo(deps, paymentId) {
+// A cancellation has no payment id: its buyer comes from the latest stored payment on the membership
+// (or by the same Whop user). Only this client's own Whop payments are stored, so other businesses' get {}.
+export async function paymentInfo(deps, paymentId, a = null) {
   if (deps.source && !deps.source.own) return {};
-  const row = paymentId ? await deps.store.get(paymentId).catch(() => null) : null;
+  const row = a?.kind === 'cancel'
+    ? await deps.store.paymentForMembership?.(a.id, a.userId).catch((e) => { console.error('payment for membership failed', e); return null; })
+    : paymentId ? await deps.store.get(paymentId).catch(() => null) : null;
   if (!row) return {};
   const raw = typeof row.raw === 'string' ? JSON.parse(row.raw) : row.raw;
   const p = raw ? normalizePayment(raw) : {};
@@ -134,7 +138,7 @@ export async function paymentInfo(deps, paymentId) {
 
 // The full details, for the message that starts a thread (and a dispute that follows an alert).
 function details(a, info, tz) {
-  if (a.kind === 'cancel') return cancelDetails(a, tz);
+  if (a.kind === 'cancel') return cancelDetails(a, tz, info);
   const who = line(a.buyerName || info.name ? esc(a.buyerName || info.name) : null, a.buyerEmail || info.email ? esc(a.buyerEmail || info.email) : null);
   const paid = info.paidCents != null ? `paid ${money(info.paidCents, a.currency)}${info.paidAt ? ` on ${day(info.paidAt, tz)}` : ''}` : null;
   return [
@@ -148,10 +152,13 @@ function details(a, info, tz) {
 }
 
 // Whop's membership event names no buyer (seller-side reads leave member empty), only the user id.
-function cancelDetails(a, tz) {
+// The buyer is named when this app stored a payment on the membership (info, from paymentInfo).
+function cancelDetails(a, tz, info = {}) {
   const ends = a.endsAt ? `${a.change === 'ended' ? 'Access ended' : 'Access ends'} ${day(a.endsAt, tz)}` : null;
+  const paid = info.paidCents != null ? `last paid ${money(info.paidCents, a.currency)}${info.paidAt ? ` on ${day(info.paidAt, tz)}` : ''}` : null;
   return [
-    line(a.productTitle ? esc(a.productTitle) : null, a.amountCents ? `renews at ${money(a.amountCents, a.currency)}` : null),
+    line(info.name ? esc(info.name) : null, info.email ? esc(info.email) : null) || null,
+    line(a.productTitle ? esc(a.productTitle) : null, a.amountCents ? `renews at ${money(a.amountCents, a.currency)}` : null, paid),
     line(a.reason ? `Reason: ${words(a.reason)}` : null, a.cancelNote ? `"${esc(a.cancelNote)}"` : null),
     a.change === 'ended' ? 'Canceled now' : ends,
     `Whop: ${line(a.id, a.userId)}`,
@@ -248,7 +255,7 @@ export async function processAlert(deps, eventId) {
     try {
       const done = await store.alertPost(eventId, channel);
       if (done) { posted ||= Boolean(done.ts); continue; }
-      info ??= await paymentInfo(deps, a.paymentId);
+      info ??= await paymentInfo(deps, a.paymentId, a);
       const ts = await postIn(deps, a, info, channel);
       await store.markAlertPost(eventId, channel, ts);
       posted ||= Boolean(ts);
