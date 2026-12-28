@@ -43,6 +43,9 @@ export function validate(cfg) {
   need(!pay.planInterval || (cfg.intervals || []).includes(pay.planInterval), 'payment.planInterval must be one of intervals');
   const cc = cfg.ghl.closerCalendars;
   need(!cc || (Array.isArray(cc.groupIds || []) && Array.isArray(cc.names || [])), 'ghl.closerCalendars takes groupIds and names arrays');
+  for (const [key, list] of [['ghl.closerCalendars.except', cc?.except], ['ghl.postSaleCalendars', cfg.ghl.postSaleCalendars]]) {
+    need(list == null || (Array.isArray(list) && list.every((c) => /^[A-Za-z0-9_]+$/.test(c?.id || ''))), `${key} takes a list of { id, name } calendars`);
+  }
   validateAlerts(cfg, need);
   for (const c of cfg.ghl.checkouts || []) {
     need(/^\/[\w-]/.test(c.path || '') && cfg.programs.some((p) => p.key === c.program), `ghl.checkouts entry needs a /path and a program key: ${JSON.stringify(c)}`);

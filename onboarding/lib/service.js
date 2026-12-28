@@ -52,27 +52,32 @@ export const teamToken = (deps) => makeToken(TEAM, { secret: deps.secret, now: n
 
 // ---------------------------------------------------------------- people
 
-// Appointment states that never happened.
-const DEAD_APPOINTMENT = new Set(['cancelled', 'invalid']);
+// Appointment states where no call happened.
+const DEAD_APPOINTMENT = new Set(['cancelled', 'invalid', 'noshow']);
+const happened = (a) => !a.deleted && !DEAD_APPOINTMENT.has(lower(a.appointmentStatus).replace(/[^a-z]/g, ''));
 // A call booked this soon after the payment still counts (GHL times can lack an offset).
 const APPOINTMENT_GRACE_MS = 12 * 3600e3;
 
 const lower = (x) => String(x || '').toLowerCase();
+const idSet = (list) => new Set((list || []).map((c) => c.id));
 
 // Who the closers are, read from GHL each time: the team members of the closer calendars
-// (ghl.closerCalendars: calendars in these groups, or whose name contains one of these names), so
-// adding someone to a closer calendar in GHL is all it takes. ghl.notClosers never count. When no
-// calendar matches (or GHL won't list them), every user but notClosers counts, and any calendar does.
+// (ghl.closerCalendars: calendars in these groups, or whose name contains one of these names, minus
+// the setter calendars in `except`), so adding someone to a closer calendar in GHL is all it takes.
+// ghl.notClosers never count. When no calendar matches (or GHL won't list them), every user but
+// notClosers counts.
 export async function closerScope(deps) {
   const { cfg, ghl } = deps;
   const cc = cfg.ghl.closerCalendars || {};
   const groupIds = cc.groupIds || [];
   const names = (cc.names || []).map(lower);
+  const except = idSet(cc.except);
   const [users, all] = await Promise.all([
     ghl.users(),
     groupIds.length || names.length ? ghl.calendars().catch((e) => { console.error('calendars failed', e); return []; }) : [],
   ]);
-  const calendars = all.filter((c) => c.isActive !== false && (groupIds.includes(c.groupId) || names.some((n) => lower(c.name).includes(n))));
+  const calendars = all.filter((c) => c.isActive !== false && !except.has(c.id)
+    && (groupIds.includes(c.groupId) || names.some((n) => lower(c.name).includes(n))));
   const members = new Set(calendars.flatMap((c) => (c.teamMembers || []).map((t) => t.userId)));
   const notCloser = new Set(cfg.ghl.notClosers || []);
   return {
@@ -82,32 +87,76 @@ export async function closerScope(deps) {
   };
 }
 
-// Who closed the sale, the same way Catalyst credits it: the owner of the client's last closer
-// appointment before the payment (on a closer calendar, not cancelled, not an onboarding/support
-// user; whoever owned it, even if they have since left the calendar). The deal owner is only a
-// fallback, and only when they are a closer, because the onboarding handoff reassigns it.
-// null when neither gives a closer.
-export async function pickCloser(deps, { contactId, deal = null, before = null, ownerFallback = true, scope = null } = {}) {
+// The owner of the client's last closer call before the payment, or null. A closer's call counts on any
+// calendar, their personal one included, except the ones used after the sale (ghl.postSaleCalendars).
+// A call on a closer calendar also counts for someone who has since left it, or who covered it.
+// Throws when GHL won't give the appointments.
+async function closerFromCalls(deps, { contactId, before = null, scope }) {
   const { cfg, ghl } = deps;
-  const id = contactId || deal?.contactId;
-  const [sc, appts] = await Promise.all([
-    scope || closerScope(deps),
-    id ? ghl.contactAppointments(id).catch((e) => { console.error('appointments failed', e); return []; }) : [],
-  ]);
-  const isCloser = (id) => Boolean(id) && !cfg.ghl.notClosers.includes(id) && sc.users.some((u) => u.id === id);
-  const calendars = sc.calendarIds;
+  if (!contactId) return null;
+  const notCloser = new Set(cfg.ghl.notClosers || []);
+  const postSale = idSet(cfg.ghl.postSaleCalendars);
+  const setterCalendars = idSet(cfg.ghl.closerCalendars?.except);
+  const known = new Set(scope.users.map((u) => u.id));
+  const closers = new Set(scope.closers.map((u) => u.id));
+  const closerCall = (a) => (scope.calendarIds
+    ? scope.calendarIds.has(a.calendarId) || closers.has(a.assignedUserId)
+    : !setterCalendars.has(a.calendarId)); // no calendar list: nobody can be told apart from a setter there
   const cutoff = (before ? Date.parse(before) : now(deps)) + APPOINTMENT_GRACE_MS;
-  {
-    const last = appts
-      .filter((a) => !DEAD_APPOINTMENT.has(String(a.appointmentStatus || '').toLowerCase()))
-      .filter((a) => !calendars || calendars.has(a.calendarId))
-      .filter((a) => isCloser(a.assignedUserId))
-      .map((a) => ({ a, t: Date.parse(a.startTime) }))
-      .filter(({ t }) => Number.isFinite(t) && t <= cutoff)
-      .sort((x, y) => y.t - x.t)[0];
-    if (last) return last.a.assignedUserId;
-  }
+  const last = (await ghl.contactAppointments(contactId))
+    .filter((a) => happened(a) && known.has(a.assignedUserId) && !notCloser.has(a.assignedUserId))
+    .filter((a) => !postSale.has(a.calendarId) && closerCall(a))
+    .map((a) => ({ a, t: Date.parse(a.startTime) }))
+    .filter(({ t }) => Number.isFinite(t) && t <= cutoff)
+    .sort((x, y) => y.t - x.t)[0];
+  return last?.a.assignedUserId || null;
+}
+
+// Who closed the sale, the same way Catalyst credits it: the owner of the last closer call
+// (closerFromCalls). The deal owner is only a fallback, and only when they are a closer, because the
+// onboarding handoff reassigns it. null when neither gives a closer.
+export async function pickCloser(deps, { contactId, deal = null, before = null, ownerFallback = true, scope = null } = {}) {
+  const sc = scope || await closerScope(deps);
+  const id = contactId || deal?.contactId;
+  const fromCall = await closerFromCalls(deps, { contactId: id, before, scope: sc }).catch((e) => { console.error('appointments failed', e); return null; });
+  if (fromCall) return fromCall;
   return ownerFallback && sc.closers.some((u) => u.id === deal?.assignedTo) ? deal.assignedTo : null;
+}
+
+const NO_CLOSER = 'No closer found (no closer appointment, and the deal owner is not a closer)';
+
+// The closer for a form still waiting, from GHL as it is now: calls get booked, moved and marked
+// no-show after the payment. With no closer call, the stored closer stays while they are a closer (the
+// handoff may have moved the deal since). GHL trouble changes nothing.
+async function currentCloser(deps, row, { before, scope }) {
+  const stored = row.closer_user_id || null;
+  if (!scope.calendarIds && deps.cfg.ghl.closerCalendars) return stored;
+  try {
+    const fromCall = await closerFromCalls(deps, { contactId: row.contact_id, before, scope });
+    return fromCall || (scope.closers.some((u) => u.id === stored) ? stored : null);
+  } catch (e) {
+    console.error('appointments failed', row.id, e);
+    return stored;
+  }
+}
+
+// Hourly, before the missing-forms post: keeps the stored closer of every waiting form current, so the
+// list, the form and the post name the same person. Returns how many changed.
+export async function refreshClosers(deps) {
+  const { cfg, store } = deps;
+  const rows = (await store.openForms(cfg.launchedAt || new Date(0).toISOString())).filter((r) => r.status === 'open' && r.contact_id);
+  if (!rows.length) return 0;
+  const scope = await closerScope(deps);
+  let changed = 0;
+  for (const row of rows) {
+    const closerId = await currentCloser(deps, row, { before: row.paid_at, scope });
+    if (closerId === (row.closer_user_id || null)) continue;
+    const reason = closerId ? (row.reason === NO_CLOSER ? null : row.reason) : NO_CLOSER;
+    await store.update(row.id, { closer_user_id: closerId, reason: reason ?? null });
+    console.log(`closer changed on ${row.id}: ${row.closer_user_id || 'none'} -> ${closerId || 'none'}`);
+    changed++;
+  }
+  return changed;
 }
 
 const userName = (users, id) => {
@@ -194,7 +243,7 @@ export async function processPayment(deps, paymentId) {
         reason: contact ? 'Bought at checkout (no closer call before the payment)' : `Bought at checkout (no GHL contact with the email ${payment.email || '(none)'})` });
       return { ignored: true };
     }
-    if (contact && !closerId) reason = 'No closer found (no closer appointment, and the deal owner is not a closer)';
+    if (contact && !closerId) reason = NO_CLOSER;
 
     await store.update(paymentId, {
       status: 'open', error: null, reason, program_key: program.key,
@@ -297,7 +346,9 @@ export async function formState(deps, paymentId) {
   const users = scope.users;
   const program = programOf(cfg, row, payment);
   const deal = deals.find((d) => d.id === row.deal_id) || (deals.length === 1 ? deals[0] : null);
-  const closerId = row.closer_user_id || (contact ? await pickCloser(deps, { contactId: contact.id, deal, before: payment.paidAt, scope }) : null);
+  const waiting = row.status !== 'submitted' && contact;
+  const closerId = (waiting ? await currentCloser(deps, row, { before: payment.paidAt, scope }) : row.closer_user_id)
+    || (waiting && scope.closers.some((u) => u.id === deal?.assignedTo) ? deal.assignedTo : null);
   return {
     status: row.status,
     submitted: row.status === 'submitted' ? { at: row.submitted_at, ...(typeof row.submission === 'string' ? JSON.parse(row.submission) : row.submission) } : null,
@@ -498,6 +549,7 @@ export async function runCron(deps) {
   const alerts = deps.cfg.alerts ? await retryAlerts(deps) : 0;
   const agreements = await retryAgreements(deps);
   // Its own failure shouldn't stop the retries above; it tries again next hour.
+  const closers = await refreshClosers(deps).catch((e) => { console.error('closer refresh failed', e); return `error: ${e.message}`; });
   const missingForms = await missingFormsReport(deps).catch((e) => { console.error('missing forms report failed', e); return `error: ${e.message}`; });
-  return { closed, ghlPayments, retried, alerts, agreements, missingForms };
+  return { closed, ghlPayments, retried, alerts, agreements, closers, missingForms };
 }

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizePayment } from '../lib/whop.js';
-import { processPayment, submitForm, formState, homeState, searchClients, runCron, FormError } from '../lib/service.js';
+import { processPayment, submitForm, formState, homeState, searchClients, runCron, refreshClosers, clientDetails, closerScope, FormError } from '../lib/service.js';
 import { testConfig, fakeGhl, memoryStore, paymentEvent } from './fakes.js';
 
 const NOW = Date.parse('2026-12-15T14:05:00Z'); // Tue 9:05 AM ET
@@ -23,7 +23,7 @@ const CALENDARS = [
   { id: 'cal_b', name: 'Family Strategy Call (Kasia)', groupId: null, teamMembers: [{ userId: 'kasia' }] },
   { id: 'cal_other', name: 'Mentor Family Welcome Call', groupId: null, teamMembers: [{ userId: 'christos' }, { userId: 'vince' }] },
 ];
-const CLOSER_CFG = testConfig({ ghl: { ...testConfig().ghl, closerCalendars: { groupIds: ['g_closers'], names: ['family strategy call'] } } });
+const CLOSER_CFG = testConfig({ ghl: { ...testConfig().ghl, closerCalendars: { groupIds: ['g_closers'], names: ['family strategy call'] }, postSaleCalendars: [{ id: 'cal_other' }] } });
 
 const goodBody = (over = {}) => ({
   contactId: 'c1', dealId: 'd1', closerId: 'vince', programKey: 'live', optionKey: 'split:2', total: '7000', partnerFirstName: 'John', partnerLastName: 'Doe', partnerEmail: 'John@Example.com', ...over,
@@ -65,7 +65,7 @@ test('closer = owner of the last closer appointment before the payment; deal own
   await receive();
   assert.equal((await store.get('pay_1')).closer_user_id, 'vince');
 
-  // Only closer calendars count when they are configured (read from GHL: group or name).
+  // A closer's call on a calendar used after the sale never counts.
   const ghl2 = fakeGhl({ appointments: [appt('vince', '2026-12-10T15:00:00Z', 'showed', 'cal_other')], calendars: CALENDARS });
   ghl2.s.deals[0].assignedTo = 'christos';
   const two = setup({ ghl: ghl2, cfg: CLOSER_CFG });
@@ -78,6 +78,87 @@ test('closer = owner of the last closer appointment before the payment; deal own
   const three = setup();
   await three.receive();
   assert.equal((await three.store.get('pay_1')).closer_user_id, 'vince');
+});
+
+// The Brian Bailey case (Dec 23): a setter's call on the setter calendar, whose name looks like a closer
+// calendar, then the closer's real call on a personal calendar.
+const SETTER_CFG = testConfig({ ghl: { ...testConfig().ghl, postSaleCalendars: [{ id: 'cal_welcome' }],
+  closerCalendars: { groupIds: ['g_closers'], names: ['family clarity call'], except: [{ id: 'cal_c' }] } } });
+function setterGhl(appointments, owner = 'christos') {
+  const ghl = fakeGhl({
+    users: [...fakeGhl().s.users, { id: 'adam', name: 'Adam' }],
+    calendars: [
+      { id: 'cal_a', name: 'Family Clarity Call (A)', teamMembers: [{ userId: 'vince' }, { userId: 'kasia' }] },
+      { id: 'cal_c', name: 'Family Clarity Call (C)', teamMembers: [{ userId: 'adam' }] },
+      { id: 'cal_personal', name: "Kasia's Personal Calendar", teamMembers: [{ userId: 'kasia' }] },
+      { id: 'cal_welcome', name: 'Welcome Call', teamMembers: [{ userId: 'vince' }] },
+    ],
+    appointments: appointments.map(([assignedUserId, calendarId, startTime, appointmentStatus = 'confirmed']) => ({ contactId: 'c1', assignedUserId, calendarId, startTime, appointmentStatus })),
+  });
+  ghl.s.deals[0].assignedTo = owner;
+  return ghl;
+}
+const SETTER_CALL = ['adam', 'cal_c', '2026-12-13T15:00:00Z'];
+
+test('a setter calendar makes nobody a closer; a closer call on a personal calendar counts', async () => {
+  const { receive, store, deps } = setup({ cfg: SETTER_CFG, ghl: setterGhl([SETTER_CALL, ['kasia', 'cal_personal', '2026-12-14T15:00:00Z']]) });
+  await receive();
+  assert.equal((await store.get('pay_1')).closer_user_id, 'kasia');
+  assert.deepEqual((await closerScope(deps)).closers.map((u) => u.id), ['vince', 'kasia']);
+  const f = await formState(deps, 'pay_1');
+  assert.equal(f.closerId, 'kasia');
+  assert.deepEqual(f.options.closers.map((c) => c.id), ['kasia', 'vince']);
+  assert.equal((await clientDetails(deps, 'c1')).closerId, 'kasia');
+});
+
+test('setter calls, no-shows, cancelled, deleted and after-sale calls give no closer', async () => {
+  const ghl = setterGhl([SETTER_CALL, ['kasia', 'cal_a', '2026-12-14T15:00:00Z', 'noshow'], ['kasia', 'cal_personal', '2026-12-14T16:00:00Z', 'cancelled'],
+    ['vince', 'cal_welcome', '2026-12-14T17:00:00Z'], ['vince', 'cal_a', '2026-12-14T18:00:00Z']], 'adam');
+  ghl.s.appointments.at(-1).deleted = true;
+  const { receive, store } = setup({ cfg: SETTER_CFG, ghl });
+  await receive();
+  const row = await store.get('pay_1');
+  assert.equal(row.status, 'open');
+  assert.equal(row.closer_user_id, null);
+  assert.match(row.reason, /No closer found/);
+});
+
+test('waiting forms get the closer picked again; submitted ones and GHL trouble change nothing', async () => {
+  const ghl = setterGhl([SETTER_CALL, ['kasia', 'cal_personal', '2026-12-14T15:00:00Z']]);
+  const { receive, store, deps } = setup({ cfg: SETTER_CFG, ghl });
+  await receive();
+  const wrong = { closer_user_id: 'adam' };
+
+  await store.update('pay_1', wrong);
+  assert.equal((await formState(deps, 'pay_1')).closerId, 'kasia'); // right on the form before the hourly run
+  const real = { appts: ghl.contactAppointments, cals: ghl.calendars };
+  ghl.contactAppointments = async () => { throw new Error('GHL down'); };
+  assert.equal(await refreshClosers(deps), 0);
+  ghl.contactAppointments = real.appts;
+  ghl.calendars = async () => { throw new Error('GHL down'); };
+  assert.equal(await refreshClosers(deps), 0);
+  ghl.calendars = real.cals;
+  assert.equal((await runCron(deps)).closers, 1);
+  assert.equal((await store.get('pay_1')).closer_user_id, 'kasia');
+  assert.equal(await refreshClosers(deps), 0);
+
+  // No closer call left: a stored setter goes, a stored closer (from the deal owner, since moved) stays.
+  ghl.s.appointments = [];
+  assert.equal(await refreshClosers(deps), 0);
+  await store.update('pay_1', wrong);
+  assert.equal(await refreshClosers(deps), 1);
+  let row = await store.get('pay_1');
+  assert.equal(row.closer_user_id, null);
+  assert.match(row.reason, /No closer found/);
+  ghl.s.appointments = [{ contactId: 'c1', assignedUserId: 'vince', calendarId: 'cal_a', startTime: '2026-12-14T15:00:00Z', appointmentStatus: 'showed' }];
+  assert.equal(await refreshClosers(deps), 1);
+  row = await store.get('pay_1');
+  assert.equal(row.closer_user_id, 'vince');
+  assert.equal(row.reason, null);
+
+  await store.update('pay_1', { status: 'submitted', submission: '{}', ...wrong });
+  assert.equal(await refreshClosers(deps), 0);
+  assert.equal((await formState(deps, 'pay_1')).closerId, 'adam');
 });
 
 test('no contact match stays open in the list with the reason', async () => {

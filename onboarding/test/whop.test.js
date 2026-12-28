@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { verifyWhopSignature, normalizePayment, isFirstPayment, programFor } from '../lib/whop.js';
+import { loadConfig, paymentSettings } from '../lib/config.js';
+import { paymentOptions, guessOptionKey, startingRows } from '../lib/terms.js';
 
 const secret = 'ws_test_secret';
 const signed = (id, ts, body) => 'v1,' + createHmac('sha256', Buffer.from(secret, 'utf8')).update(`${id}.${ts}.${body}`).digest('base64');
@@ -62,4 +64,16 @@ test('program by Whop product name: case and spacing ignored, configured ids win
   assert.equal(programFor(cfg, { productIds: ['prod_cap'], productTitles: ['Mentor Family LIVE'] }).key, 'cap');
   const p = normalizePayment({ data: { id: 'pay_3', line_items: [{ product_id: 'prod_x', product_title: 'Mentor Family LIVE', label: 'Mentor Family LIVE - Deposit' }] } });
   assert.deepEqual(p.productTitles, ['Mentor Family LIVE', 'Mentor Family LIVE - Deposit']);
+});
+
+test('F&E config: the $300 "Deposit for MFL" link is a Mentor Family LIVE payment, custom plan with $300 up front', () => {
+  const cfg = loadConfig('fig-n-eagle');
+  const p = normalizePayment({ data: { id: 'pay_4', billing_reason: 'one_time', total: 300, product: { id: 'prod_tDnnhO4ssH2wZ', title: 'Deposit for MFL' } } });
+  assert.equal(programFor(cfg, p).key, 'live');
+  assert.equal(programFor(cfg, { ...p, productIds: ['prod_other'] }), null);
+  const options = paymentOptions(paymentSettings(cfg));
+  assert.equal(guessOptionKey(options, { totalCents: null, paidCents: p.amountCents }), null); // nothing suggested until the closer enters the total
+  const key = guessOptionKey(options, { totalCents: 600000, paidCents: p.amountCents });
+  assert.equal(key, 'custom');
+  assert.deepEqual(startingRows(options.find((o) => o.key === key), 600000, p.amountCents).map((r) => r.amountCents), [30000, 570000]);
 });
