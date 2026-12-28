@@ -169,8 +169,10 @@ export function neonStore(client) {
         AND submitted_at > now() - make_interval(hours => ${hours}::int) AND submitted_at < now() - interval '5 minutes' ORDER BY submitted_at`;
     },
     // Submitted forms whose second parent is still to be invited (spouse.js), least recently checked first.
-    async spousesToInvite() {
+    // With a contact id, only that buyer's.
+    async spousesToInvite(contactId = null) {
       return q`SELECT id FROM payments WHERE client = ${client} AND status = 'submitted' AND spouse_status IN ('waiting', 'held')
+        AND (${contactId}::text IS NULL OR contact_id = ${contactId})
         ORDER BY spouse_checked_at NULLS FIRST, submitted_at`;
     },
     // The row, for the one caller who may invite now; null for everyone else. A claim a crashed run left behind ends after 10 minutes.

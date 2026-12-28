@@ -160,7 +160,7 @@ const CLIENT_JS = String.raw`
     if (!s.covered || !s.status) return name + "'s details are saved, but this form doesn't invite them" + (s.programName ? ' to ' + s.programName : '') + '. Ask Tyler or David if they need access.';
     if (!p.email) return name + " won't get a login until you add their email.";
     if (s.status === 'held') return name + " hasn't been invited yet: " + s.reason + '. The app checks again every hour.';
-    return 'Within an hour after the buyer signs, ' + name + ' gets their own login and welcome email at ' + p.email + '.';
+    return 'As soon as the buyer signs, ' + name + ' gets their own login and welcome email at ' + p.email + '.';
   }
   const spouseBox = (s) => { const t = spouseText(s); return t && h('div', { class: s.partner && (s.status === 'held' || s.status === 'expired' || (s.covered && !s.partner.email)) ? 'msg warn' : 'preview', style: 'margin:12px 0' }, t); };
 
@@ -453,7 +453,7 @@ const CLIENT_JS = String.raw`
     if (!S.options.spouseInvites) return "Saved to the contact's Partner fields. The paying parent is the one who signs.";
     if (!program) return 'The paying parent is the one who signs. Pick the program to see what the second parent gets.';
     return program.invitesSpouse
-      ? 'We email this person their own login within an hour after the buyer signs, not right away. No separate spouse form needed. If you add someone, we need their first name and email.'
+      ? 'We email this person their own login as soon as the buyer signs. No separate spouse form needed. If you add someone, we need their first name and email.'
       : "Their details are saved, but this form doesn't invite them to " + program.name + '. Ask Tyler or David if they need access.';
   }
   function partnerCard() {

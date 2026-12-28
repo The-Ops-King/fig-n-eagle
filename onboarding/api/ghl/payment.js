@@ -7,6 +7,7 @@ import { deps } from '../../lib/context.js';
 import { readToken } from '../../lib/token.js';
 import { GHL_WEBHOOK, ghlWebhookToken, pingContact } from '../../lib/ghlpay.js';
 import { authorized, json } from '../form/_auth.js';
+import { pingedContact } from './_ping.js';
 
 export async function GET(request) {
   if (!authorized(request)) return json({ error: 'invalid or expired link' }, 403);
@@ -18,10 +19,8 @@ export async function GET(request) {
 
 export async function POST(request) {
   if (readToken(new URL(request.url).searchParams.get('k')) !== GHL_WEBHOOK) return json({ error: 'bad key' }, 401);
-  let body = {};
-  try { body = await request.json(); } catch { /* GHL can send an empty body; the id may be in the query */ }
-  const contactId = body.contact_id || body.contactId || body.contact?.id || new URL(request.url).searchParams.get('contact_id');
-  if (!contactId || !/^[A-Za-z0-9]{10,40}$/.test(contactId)) return json({ error: 'no contact id' }, 400);
+  const contactId = await pingedContact(request);
+  if (!contactId) return json({ error: 'no contact id' }, 400);
   const d = deps();
   // GHL can fire before the transaction is listed: pingContact looks again within the time limit;
   // the hourly sweep picks up anything later.
