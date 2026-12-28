@@ -1209,9 +1209,9 @@ export async function claimSwap(cfg, { ghl, slack, team, requestId, slackUserId,
 
   // The appointment moves to the claimer when they're on its calendar's team (GHL allows no one
   // else), so it lands on their GHL and Google calendar. Credit also moves via deal + contact owner.
-  const { done: did, problems, later, tagged, moved } = await creditClaimer(cfg, ghl, team, req, me);
+  const { done: did, problems, later, tagged, moved, link } = await creditClaimer(cfg, ghl, team, req, me);
   const next = moved
-    ? 'Same Zoom link for the prospect, and you\'re now the host: join from your calendar.'
+    ? newLinkNote(link, Date.parse(req.appt_start))
     : `To join, open the appointment in GHL, use its Zoom link and ask ${mention(req.from_slack_user_id, 'the original closer')} to make you host.`;
   if (tagged) await store.markTagged(req.id);
   if (moved) await store.markClaimMoved(req.id);
@@ -1232,7 +1232,23 @@ export async function claimSwap(cfg, { ghl, slack, team, requestId, slackUserId,
     await slack.dm(slackUserId, `<@${assignedBy}> assigned you a hot swap: *${req.contact_name}* at ${formatTime(Date.parse(req.appt_start), cfg.timezone)} ET. ${status} ${next}`).catch(() => {});
     return { ok: true, message: `Assigned to ${me.name}. ${status}` };
   }
-  return { ok: true, message: moved ? status : `${status} ${next}`.trim() };
+  return { ok: true, message: `${status} ${next}`.trim() };
+}
+
+const REMINDER_CUTOFF = 10 * 60_000;
+
+// GHL cancels the original Zoom meeting when an appointment changes owner and makes a new one
+// under the claimer (tested Dec 28), so the link the lead already has stops working. GHL's own
+// reminder sends the new link about 5 minutes before the call; any closer to the start than
+// REMINDER_CUTOFF, don't count on it. `link` comes from creditClaimer: the new URL, '' when the
+// appointment has no online link (a phone call), null when it couldn't be confirmed.
+export function newLinkNote(link, startMs, now = Date.now()) {
+  if (link === '') return 'Join from your calendar.';
+  if (!link) return "The lead's old Zoom link may have stopped working. Open the appointment in GHL and send the lead the link that's on it now.";
+  const url = `<${link.replace(/&/g, '&amp;')}>`;
+  return startMs - now > REMINDER_CUTOFF
+    ? `The lead's old Zoom link no longer works. You're the host of the new one: ${url}. GHL sends it to the lead about 5 minutes before the call.`
+    : `⚠️ The lead's old Zoom link no longer works. Send them the new one now: ${url}. You're the host.`;
 }
 
 // "Take it anyway" prompt for a claim that overlaps a call already on the claimer's calendar.
@@ -1269,6 +1285,19 @@ export async function clearSwapTags(cfg, ghl, now = Date.now()) {
   return cleared;
 }
 
+// Hands the appointment over and returns its new link (see newLinkNote for '' and null).
+async function moveAppointment(ghl, eventId, userId) {
+  const address = async () => { try { return (await ghl.getAppointment(eventId)).address || ''; } catch { return null; } };
+  const isUrl = (a) => /^https?:\/\//i.test(a || '');
+  const before = await address();
+  const res = await ghl.setAppointmentOwner(eventId, userId);
+  let after = res?.address || res?.appointment?.address;
+  if (!after || after === before) after = await address();
+  if (after === null) return null;
+  if (!isUrl(after)) return isUrl(before) || before === null ? null : '';
+  return before !== null && after !== before ? after : null;
+}
+
 export async function creditClaimer(cfg, ghl, team, req, me) {
   const done = [];
   const problems = [];
@@ -1276,6 +1305,7 @@ export async function creditClaimer(cfg, ghl, team, req, me) {
   const from = team.byId.get(req.from_ghl_user_id)?.name || 'the original closer';
   let moved = false;
   let tagged = false;
+  let link = null;
   try {
     const cal = req.calendar_id ? await ghl.calendar(req.calendar_id) : null;
     const onTeam = (cal?.teamMembers || []).some((m) => m.userId === me.ghlUserId);
@@ -1285,10 +1315,10 @@ export async function creditClaimer(cfg, ghl, team, req, me) {
       try { await ghl.addTags(req.contact_id, [swapTag(cfg)]); tagged = true; }
       catch (e) { problems.push(`"${swapTag(cfg)}" tag (${e.message.slice(0, 80)}); the lead may get pre-call messages again`); }
     }
-    if (onTeam) { await ghl.setAppointmentOwner(req.appointment_id, me.ghlUserId); moved = true; done.push('appointment (now on your calendar)'); }
+    if (onTeam) { link = await moveAppointment(ghl, req.appointment_id, me.ghlUserId); moved = true; done.push('appointment (now on your calendar)'); }
     else later = `${me.name} isn't on the ${cal?.name || 'calendar'} team in GHL`;
   } catch (e) { later = e.message.slice(0, 80); }
-  if (!req.contact_id) return { done, problems: [...problems, 'no contact on the appointment'], later, tagged, moved };
+  if (!req.contact_id) return { done, problems: [...problems, 'no contact on the appointment'], later, tagged, moved, link };
   try {
     const [deal] = await ghl.openOpportunities(req.contact_id, cfg.ghl.dealPipelineIds || []);
     if (deal) { await ghl.setOpportunityOwner(deal.id, me.ghlUserId); done.push('deal owner'); }
@@ -1303,7 +1333,7 @@ export async function creditClaimer(cfg, ghl, team, req, me) {
       `Deal and contact owner moved to ${me.name}. ${moved ? `The appointment moved to ${me.name}'s calendar.` : `The appointment stays under ${from} until the call is over, then moves to ${me.name}.`}`, me.ghlUserId);
     done.push('note added');
   } catch (e) { problems.push(`note (${e.message.slice(0, 80)})`); }
-  return { done, problems, later, tagged, moved };
+  return { done, problems, later, tagged, moved, link };
 }
 
 // ---------- after the call: the claimer must end up as the owner ----------

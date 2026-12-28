@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { creditClaimer, clashPrompt } from '../lib/service.js';
+import { creditClaimer, clashPrompt, newLinkNote } from '../lib/service.js';
 
 // Dec 8: David assigned Vince's 12 PM ET call (Midori Wall, calendar B) to Happiness.
 // The app moved only deal + contact owner, so the call never showed on her calendar.
@@ -91,4 +91,32 @@ test('manager assignment over a clash asks the manager, keeps who is being assig
   assert.equal(btn.action_id, 'assign_force');
   assert.equal(btn.value, '30|U_VINCE');
   assert.equal(btn.text.text, 'Assign to Vince anyway');
+});
+
+// Dec 28: GHL cancels the old Zoom meeting on every owner change, so the lead's link goes dead.
+const OLD = 'https://us06web.zoom.us/j/111?pwd=a.1';
+const NEW = 'https://us06web.zoom.us/j/222?pwd=b.1';
+const linkCase = async (over) => (await creditClaimer(cfg, { ...fakeGhl(), ...over }, team, req, happiness)).link;
+
+test('the claim returns the new meeting link, from the reply or a fresh read', async () => {
+  assert.equal(await linkCase({ getAppointment: async () => ({ address: OLD }), setAppointmentOwner: async () => ({ address: NEW }) }), NEW);
+  let addr = OLD;
+  assert.equal(await linkCase({ getAppointment: async () => ({ address: addr }), setAppointmentOwner: async () => { addr = NEW; return {}; } }), NEW);
+});
+
+test('a link that did not change or could not be read is never presented as new', async () => {
+  assert.equal(await linkCase({ getAppointment: async () => ({ address: OLD }), setAppointmentOwner: async () => ({ address: OLD }) }), null);
+  assert.equal(await linkCase({ getAppointment: async () => { throw new Error('GHL 500'); }, setAppointmentOwner: async () => ({ address: NEW }) }), null);
+  assert.equal(await linkCase({ getAppointment: async () => ({ address: 'phone call' }), setAppointmentOwner: async () => ({}) }), '');
+});
+
+test('the closer is told to send the link only when the reminder may be too late', () => {
+  const start = Date.parse('2026-12-28T20:00:00Z');
+  const early = newLinkNote(NEW, start, start - 30 * 60_000);
+  assert.match(early, /old Zoom link no longer works/);
+  assert.match(early, /GHL sends it to the lead about 5 minutes before/);
+  assert.ok(early.includes(`<${NEW}>`));
+  for (const mins of [10, 3, -5]) assert.match(newLinkNote(NEW, start, start - mins * 60_000), /Send them the new one now/);
+  assert.match(newLinkNote(null, start, start), /send the lead the link that's on it now/);
+  assert.equal(newLinkNote('', start, start), 'Join from your calendar.');
 });

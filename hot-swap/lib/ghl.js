@@ -141,7 +141,8 @@ export function ghlClient(cfg, { fetchImpl = fetch, token = process.env[cfg.ghl.
     },
 
     // Hand an appointment to another user. GHL accepts only members of the appointment's
-    // calendar team. No notifications: the prospect keeps the same time and link.
+    // calendar team. No notifications. The time stays, but GHL replaces the Zoom meeting, so the
+    // prospect's old link stops working.
     async setAppointmentOwner(eventId, userId) {
       return call(`/calendars/events/appointments/${eventId}`, { method: 'PUT', body: { assignedUserId: userId, ignoreFreeSlotValidation: true, toNotify: false } });
     },
