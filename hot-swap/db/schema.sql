@@ -119,6 +119,8 @@ ALTER TABLE swap_requests ADD COLUMN IF NOT EXISTS tag_cleared_at TIMESTAMPTZ;
 ALTER TABLE swap_requests ADD COLUMN IF NOT EXISTS owner_state TEXT;
 ALTER TABLE swap_requests ADD COLUMN IF NOT EXISTS owner_attempts SMALLINT NOT NULL DEFAULT 0;
 ALTER TABLE swap_requests ADD COLUMN IF NOT EXISTS owner_moved_at TIMESTAMPTZ;
+-- The appointment already moved at claim time, so the original closer owning it later is a hand-back.
+ALTER TABLE swap_requests ADD COLUMN IF NOT EXISTS claim_moved BOOLEAN NOT NULL DEFAULT false;
 
 -- Personal calendar used for availability of someone added from Slack.
 ALTER TABLE pool_overrides ADD COLUMN IF NOT EXISTS availability_calendar_id TEXT;

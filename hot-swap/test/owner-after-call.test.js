@@ -31,7 +31,7 @@ function world({ appt = {}, deal = { id: 'D1', assignedTo: 'KAILA' }, contactOwn
     setContactOwner: async (id, u) => w.calls.push(['contact', id, u]),
   };
   w.db = {
-    ownerChecksDue: async (client, after, before) => { w.window = [after, before]; return w.states[7] ? [] : rows; },
+    ownerChecksDue: async (client, before) => { w.before = before; return w.states[7] ? [] : rows; },
     markTagged: async () => {}, markOwnerMoved: async () => w.calls.push('moved-mark'),
     setOwnerState: async (id, s) => { w.states[id] = s; },
     ownerCheckFailed: async () => ++w.tries,
@@ -56,7 +56,7 @@ test('off-team claimer: the call moves to the shared calendar they are on, with 
 test('only looks at calls that started at least 2 hours ago', async () => {
   const w = world();
   await w.run();
-  assert.equal(w.window[1], '2026-12-23T19:30:00.000Z');
+  assert.equal(w.before, '2026-12-23T19:30:00.000Z');
 });
 
 test('claimer on the calendar team: owner changes, calendar does not', async () => {
@@ -122,6 +122,27 @@ test('a third closer put on it by hand is not overwritten; the manager is told o
   assert.equal(w.states[7], 'failed');
 });
 
+test('given back to the original closer after it had moved: asks, does not overwrite', async () => {
+  const w = world({ rows: [{ ...swap, claim_moved: true }] });
+  await w.run();
+  assert.deepEqual(w.calls, []);
+  assert.match(w.posts[0][1], /who took \*Brian Bailey\*'s call\?.*now under Sandy Kim/);
+});
+
+test('claimer on no shared calendar who already owns the call: done, no false alarm', async () => {
+  const w = world({ appt: { calendarId: 'OWN', assignedUserId: 'KAILA' }, teams: { ...TEAMS, B: ['SANDY'] } });
+  assert.equal((await w.run()).done, 1);
+  assert.deepEqual(moves(w), []);
+});
+
+test('a deal that will not update is reported as the deal, not the appointment', async () => {
+  const w = world({ deal: { id: 'D1', assignedTo: 'SANDY' } });
+  w.ghl.setOpportunityOwner = async () => { throw new Error('GHL 422'); };
+  for (let i = 0; i < 3; i++) await w.run();
+  assert.equal(w.appt.assignedUserId, 'KAILA');
+  assert.match(w.posts[0][1], /deal or contact in GHL/);
+});
+
 test('a temporary failure is retried quietly and then succeeds', async () => {
   const w = world({ failTransfer: 1 });
   await w.run();
@@ -137,7 +158,7 @@ test('three failures: one post in the swap thread, naming the claimer', async ()
   assert.equal(w.posts.length, 1);
   const [channel, text, , opts] = w.posts[0];
   assert.equal(channel, 'CH');
-  assert.match(text, /<@UDAVID> <@UKAILA> took \*Brian Bailey\*/);
+  assert.match(text, /<@UDAVID>, please make <@UKAILA> the owner of \*Brian Bailey\*'s appointment/);
   assert.deepEqual(opts, { thread_ts: '1.1' });
 });
 

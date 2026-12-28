@@ -105,16 +105,20 @@ export async function markTagged(id) {
 
 // Claimed swaps whose call is over and whose owner hasn't been confirmed. When the same
 // appointment was swapped twice, only the last claim counts.
-export async function ownerChecksDue(client, afterIso, beforeIso) {
+export async function ownerChecksDue(client, beforeIso) {
   return db()`
     SELECT r.* FROM swap_requests r
     WHERE r.client = ${client} AND r.status = 'claimed' AND r.owner_state = 'pending'
-      AND r.appt_start >= ${afterIso} AND r.appt_start < ${beforeIso}
+      AND r.appt_start < ${beforeIso}
       AND NOT EXISTS (
         SELECT 1 FROM swap_requests o
         WHERE o.client = r.client AND o.appointment_id = r.appointment_id AND o.status = 'claimed'
           AND (o.claimed_at, o.id) > (r.claimed_at, r.id))
     ORDER BY r.appt_start`;
+}
+
+export async function markClaimMoved(id) {
+  await db()`UPDATE swap_requests SET claim_moved = true WHERE id = ${id}`;
 }
 
 export async function markOwnerMoved(id) {
@@ -141,7 +145,10 @@ export async function tagsToClear(client, beforeIso) {
     SELECT r.* FROM swap_requests r
     WHERE r.client = ${client} AND r.tagged_at IS NOT NULL AND r.tag_cleared_at IS NULL
       AND r.appt_start < ${beforeIso}
-      AND (r.owner_moved_at IS NULL OR r.owner_moved_at < now() - interval '30 minutes')
+      AND NOT EXISTS (
+        SELECT 1 FROM swap_requests m
+        WHERE m.client = r.client AND m.contact_id = r.contact_id
+          AND m.owner_moved_at >= now() - interval '30 minutes')
       AND NOT EXISTS (
         SELECT 1 FROM swap_requests o
         WHERE o.client = r.client AND o.contact_id = r.contact_id AND o.id <> r.id
