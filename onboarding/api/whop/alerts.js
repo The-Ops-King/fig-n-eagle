@@ -23,10 +23,14 @@ export async function POST(request) {
     signature: request.headers.get('webhook-signature'),
     secret,
   });
-  if (!ok) return new Response('invalid signature', { status: 401 });
+  if (!ok) {
+    console.warn(`whop alerts ${source.key}: invalid signature (webhook-id ${request.headers.get('webhook-id')})`);
+    return new Response('invalid signature', { status: 401 });
+  }
 
   let event;
   try { event = JSON.parse(rawBody); } catch { return new Response('bad json', { status: 400 }); }
+  console.log(`whop alerts ${source.key}: ${event.type} ${event.id || ''}`);
   if (!ALERT_EVENTS.has(event.type)) return Response.json({ ignored: event.type });
 
   const sd = sourceDeps(d, source);

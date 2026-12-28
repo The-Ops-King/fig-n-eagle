@@ -209,6 +209,7 @@ export async function processAlert(deps, eventId) {
     throw failure;
   }
   const status = posted ? 'posted' : 'skipped';
+  console.log(`alert ${eventId} (${a.kind}, payment ${a.paymentId || '?'}): ${status}`);
   await store.updateAlertEvent(eventId, { status, error: null });
   return status;
 }

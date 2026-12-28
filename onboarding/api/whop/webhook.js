@@ -18,10 +18,14 @@ export async function POST(request) {
     signature: request.headers.get('webhook-signature'),
     secret: process.env[d.cfg.whop.webhookSecretEnv],
   });
-  if (!ok) return new Response('invalid signature', { status: 401 });
+  if (!ok) {
+    console.warn(`whop webhook ${d.cfg.client}: invalid signature (webhook-id ${request.headers.get('webhook-id')})`);
+    return new Response('invalid signature', { status: 401 });
+  }
 
   let event;
   try { event = JSON.parse(rawBody); } catch { return new Response('bad json', { status: 400 }); }
+  console.log(`whop webhook ${d.cfg.client}: ${event.type} ${event.id || ''}`);
   if (ALERT_EVENTS.has(event.type) && d.cfg.alerts) {
     const eventId = event.id || request.headers.get('webhook-id');
     const isNew = await d.store.insertAlertEvent(eventId, event.type, rawBody);
