@@ -50,6 +50,21 @@ export function neonStore(client) {
       const rows = await q`SELECT * FROM payments WHERE id = ${id} AND client = ${client}`;
       return rows[0] || null;
     },
+    // The latest stored Whop payment on a membership (else by the buyer's Whop user id), so a
+    // cancellation can name the buyer. raw may hold the body as a JSON string in older rows.
+    async paymentForMembership(membershipId, userId) {
+      const rows = await q`
+        WITH p AS (
+          SELECT *, CASE WHEN jsonb_typeof(raw) = 'string' THEN (raw #>> '{}')::jsonb ELSE raw END AS body
+          FROM payments WHERE client = ${client} AND id NOT LIKE 'ghl%')
+        SELECT * FROM p
+        WHERE (${membershipId}::text IS NOT NULL AND (body #>> '{data,membership,id}' = ${membershipId} OR body #>> '{data,membership_id}' = ${membershipId}))
+           OR (${userId}::text IS NOT NULL AND (body #>> '{data,user,id}' = ${userId} OR body #>> '{data,user_id}' = ${userId}))
+        ORDER BY (body #>> '{data,membership,id}' = ${membershipId} OR body #>> '{data,membership_id}' = ${membershipId}) DESC NULLS LAST,
+                 COALESCE(paid_at, received_at) DESC
+        LIMIT 1`;
+      return rows[0] || null;
+    },
     async update(id, patch) {
       for (const k of Object.keys(patch)) if (!COLUMNS.has(k)) throw new Error(`Unknown column ${k}`);
       const sets = Object.keys(patch);

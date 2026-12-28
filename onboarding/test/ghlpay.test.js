@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizePayment } from '../lib/whop.js';
-import { ghlEvent, checkoutProgram, ingestContact, sweepGhlPayments } from '../lib/ghlpay.js';
+import { ghlEvent, checkoutProgram, ingestContact, sweepGhlPayments, pingContact, PING_WAITS_MS, PING_BUDGET_MS } from '../lib/ghlpay.js';
 import { processPayment } from '../lib/service.js';
 import { testConfig, fakeGhl, memoryStore, paymentEvent } from './fakes.js';
 
@@ -72,4 +72,56 @@ test('the hourly sweep picks up closer-checkout payments a ping missed', async (
   assert.equal(await sweepGhlPayments(deps), 1);
   assert.equal((await store.get('ghl_t1')).status, 'open');
   assert.equal(await store.get('ghl_t9'), null);
+});
+
+// A fake clock: sleep moves time on instead of waiting.
+function fakeClock() {
+  let t = 0;
+  return { clock: () => t, sleep: async (ms) => { t += ms; }, advance: (ms) => { t += ms; } };
+}
+
+test('a ping schedule fits inside the 60 s function limit', () => {
+  assert.ok(Math.max(...PING_WAITS_MS) <= PING_BUDGET_MS);
+  assert.ok(PING_BUDGET_MS <= 45_000, 'leaves at least 15 s to handle the payment');
+});
+
+test('a ping picks up a payment that shows up in GHL a little late', async () => {
+  const { deps, ghl, store } = setup([]);
+  const c = fakeClock();
+  let looks = 0;
+  const real = ghl.transactions.bind(ghl);
+  ghl.transactions = async (q) => { looks++; if (looks === 2) ghl.s.transactions = [tx('t1')]; return real(q); };
+  assert.equal(await pingContact(deps, 'c1', { clock: c.clock, sleep: c.sleep }), 1);
+  assert.equal((await store.get('ghl_t1')).status, 'open');
+});
+
+test('a ping with nothing new stops within the time limit', async () => {
+  const { deps, ghl } = setup([tx('f1', { status: 'failed' })]);
+  const c = fakeClock();
+  let looks = 0;
+  const real = ghl.transactions.bind(ghl);
+  ghl.transactions = async (q) => { looks++; c.advance(2_000); return real(q); };
+  assert.equal(await pingContact(deps, 'c1', { clock: c.clock, sleep: c.sleep }), 0);
+  assert.equal(looks, PING_WAITS_MS.length);
+  assert.ok(c.clock() < 60_000);
+});
+
+test('a ping skips a look that would run past the budget (slow GHL)', async () => {
+  const { deps, ghl } = setup([]);
+  const c = fakeClock();
+  let looks = 0;
+  const real = ghl.transactions.bind(ghl);
+  ghl.transactions = async (q) => { looks++; c.advance(20_000); return real(q); };
+  assert.equal(await pingContact(deps, 'c1', { clock: c.clock, sleep: c.sleep }), 0);
+  assert.equal(looks, 2); // 0-20 s and 20-40 s; a third would end at 60 s
+  assert.ok(c.clock() <= PING_BUDGET_MS);
+});
+
+test('a closer payment that shows up after the ping gave up is picked up by the hourly sweep', async () => {
+  const { deps, ghl, store } = setup([]);
+  const c = fakeClock();
+  assert.equal(await pingContact(deps, 'c1', { clock: c.clock, sleep: c.sleep }), 0);
+  ghl.s.transactions = [tx('late')];
+  assert.equal(await sweepGhlPayments(deps), 1);
+  assert.equal((await store.get('ghl_late')).status, 'open');
 });

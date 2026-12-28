@@ -1,8 +1,11 @@
-// Whop dispute and refund-request alerts in Slack.
-// One Slack thread per Whop payment: the first dispute, dispute alert or refund request (resolution
-// center case) on a payment posts a new message in the alerts channel, and everything after it on
-// that payment (status changes, the dispute that follows an alert, refunds) replies in its thread.
-// A refund with no thread yet (the team refunding on its own) doesn't post.
+// Whop dispute, refund and cancellation alerts in Slack.
+// One Slack thread per Whop payment: the first dispute, dispute alert, refund request (resolution
+// center case) or refund on a payment posts a new message in the alerts channel, and everything after
+// it on that payment (status changes, the dispute that follows an alert, refunds) replies in its thread.
+// A refund the team makes on its own (no request in Whop) starts its own thread.
+// Cancellations come from membership.updated and get one thread per membership: a cancellation
+// scheduled for the end of the period, or a membership canceled now, posts; the cancellation ending
+// or being taken back replies in that thread. Other membership updates (renewals, metadata) are ignored.
 // Several businesses can send alerts: this client's own Whop account (api/whop/webhook) and the
 // other businesses in alerts.businesses (api/whop/alerts?business=<key>). Each business has its own
 // channels, and every new thread names the business. A business with two channels gets a thread in each.
@@ -13,29 +16,56 @@ export const ALERT_EVENTS = new Set([
   'dispute.created', 'dispute.updated',
   'resolution_center_case.created', 'resolution_center_case.updated',
   'refund.created', 'refund.updated',
+  'membership.updated', 'membership.deactivated',
 ]);
 export const ALERT_MAX_ATTEMPTS = 5;
 
-const KIND = { dispute_alert: 'dispute_alert', dispute: 'dispute', resolution_center_case: 'case', refund: 'refund' };
+const KIND = { dispute_alert: 'dispute_alert', dispute: 'dispute', resolution_center_case: 'case', refund: 'refund', membership: 'cancel' };
+
+// What a membership event says about cancelling: 'scheduled' (cancel at period end turned on),
+// 'reversed' (turned off again), 'ended' (the membership is now canceled), or null (not about
+// cancelling). Needs previous_attributes to tell a change from a renewal, so without it: null.
+export function cancelChange(event) {
+  const [object, action] = String(event?.type || '').split('.');
+  if (object !== 'membership') return null;
+  const d = event?.data || {};
+  const prev = event?.previous_attributes || d.previous_attributes || null;
+  if (action === 'deactivated') return d.status === 'canceled' ? 'ended' : null;
+  if (action !== 'updated' || !prev) return null;
+  if ('status' in prev && prev.status !== 'canceled' && d.status === 'canceled') return 'ended';
+  if ('cancel_at_period_end' in prev && Boolean(prev.cancel_at_period_end) !== Boolean(d.cancel_at_period_end)) {
+    return d.cancel_at_period_end ? 'scheduled' : 'reversed';
+  }
+  return null;
+}
+
+// Whether a Whop event is one this app posts. Membership events only when they are about cancelling.
+export const isAlertEvent = (event) => ALERT_EVENTS.has(event?.type) && (!String(event.type).startsWith('membership.') || cancelChange(event) !== null);
 
 // The fields the alerts use, whatever the Whop API version sends (ids nested or flat, money as a
 // number in dollars or as { amount: "25.00" }).
 export function normalizeAlert(event) {
   const [object, action] = String(event?.type || '').split('.');
   const d = event?.data || {};
-  const buyer = d.buyer || d.user || {};
+  const buyer = d.buyer || d.user || d.payment?.user || {};
+  const kind = KIND[object] || null;
   return {
     eventId: event?.id || null,
     type: event?.type || null,
-    kind: KIND[object] || null,
+    kind,
     action: action || null,
     id: d.id || null,
     paymentId: d.payment?.id || d.payment_id || null,
     productId: d.product_id || d.product?.id || null,
-    amountCents: cents(d.amount),
-    currency: (typeof d.amount === 'object' ? d.amount?.currency : d.currency) || 'usd',
+    amountCents: kind === 'cancel' ? cents(d.renewal_price) : cents(d.amount),
+    currency: (kind === 'cancel' ? d.renewal_price?.currency : typeof d.amount === 'object' ? d.amount?.currency : d.currency) || 'usd',
     status: d.status || null,
-    reason: d.reason || null,
+    reason: d.reason || d.cancel_option || null,
+    cancelNote: kind === 'cancel' ? d.cancellation_reason || null : null,
+    change: cancelChange(event),
+    endsAt: kind === 'cancel' ? isoTime(d.cancels_at ?? d.current_period_end) : null,
+    productTitle: d.product?.title || null,
+    userId: d.user_id || buyer.id || null,
     alertType: object === 'dispute_alert' ? d.type || null : null,
     outcome: d.outcome || null,
     refundBy: d.refund || null,
@@ -49,7 +79,8 @@ export function normalizeAlert(event) {
 }
 
 // Threads are per payment, so an alert, its dispute and the refund land together.
-export const threadKey = (a) => a.paymentId || a.id;
+// A cancellation's thread is its membership's.
+export const threadKey = (a) => (a.kind === 'cancel' ? a.id : a.paymentId || a.id);
 
 // Every business whose Whop alerts this app posts. The client's own account comes first; its events
 // are stored under the client, each other business's under its key.
@@ -75,7 +106,9 @@ const ALERT_TYPE = {
   rapid_dispute_resolution: 'Rapid dispute resolution',
 };
 const TITLE = { dispute: 'Dispute (chargeback)', case: 'Refund request', refund: 'Refund' };
-const title = (a) => (a.kind === 'dispute_alert' ? ALERT_TYPE[a.alertType] || 'Dispute alert' : TITLE[a.kind]);
+const CANCEL_TITLE = { scheduled: 'Cancellation (at end of period)', ended: 'Cancellation', reversed: 'Cancellation taken back' };
+const title = (a) => (a.kind === 'dispute_alert' ? ALERT_TYPE[a.alertType] || 'Dispute alert'
+  : a.kind === 'cancel' ? CANCEL_TITLE[a.change] || 'Cancellation' : TITLE[a.kind]);
 
 // "needs_response" -> "Needs response"
 const words = (s) => (s ? String(s).replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()) : null);
@@ -89,9 +122,13 @@ const day = (iso, tz) => new Intl.DateTimeFormat('en-US', { timeZone: tz, month:
 const line = (...parts) => parts.filter(Boolean).join(' · ');
 
 // What we know about the payment from our own records (every payment.succeeded is stored).
-export async function paymentInfo(deps, paymentId) {
+// A cancellation has no payment id: its buyer comes from the latest stored payment on the membership
+// (or by the same Whop user). Only this client's own Whop payments are stored, so other businesses' get {}.
+export async function paymentInfo(deps, paymentId, a = null) {
   if (deps.source && !deps.source.own) return {};
-  const row = paymentId ? await deps.store.get(paymentId).catch(() => null) : null;
+  const row = a?.kind === 'cancel'
+    ? await deps.store.paymentForMembership?.(a.id, a.userId).catch((e) => { console.error('payment for membership failed', e); return null; })
+    : paymentId ? await deps.store.get(paymentId).catch(() => null) : null;
   if (!row) return {};
   const raw = typeof row.raw === 'string' ? JSON.parse(row.raw) : row.raw;
   const p = raw ? normalizePayment(raw) : {};
@@ -101,6 +138,7 @@ export async function paymentInfo(deps, paymentId) {
 
 // The full details, for the message that starts a thread (and a dispute that follows an alert).
 function details(a, info, tz) {
+  if (a.kind === 'cancel') return cancelDetails(a, tz, info);
   const who = line(a.buyerName || info.name ? esc(a.buyerName || info.name) : null, a.buyerEmail || info.email ? esc(a.buyerEmail || info.email) : null);
   const paid = info.paidCents != null ? `paid ${money(info.paidCents, a.currency)}${info.paidAt ? ` on ${day(info.paidAt, tz)}` : ''}` : null;
   return [
@@ -113,10 +151,25 @@ function details(a, info, tz) {
   ].filter(Boolean).join('\n');
 }
 
+// Whop's membership event names no buyer (seller-side reads leave member empty), only the user id.
+// The buyer is named when this app stored a payment on the membership (info, from paymentInfo).
+function cancelDetails(a, tz, info = {}) {
+  const ends = a.endsAt ? `${a.change === 'ended' ? 'Access ended' : 'Access ends'} ${day(a.endsAt, tz)}` : null;
+  const paid = info.paidCents != null ? `last paid ${money(info.paidCents, a.currency)}${info.paidAt ? ` on ${day(info.paidAt, tz)}` : ''}` : null;
+  return [
+    line(info.name ? esc(info.name) : null, info.email ? esc(info.email) : null) || null,
+    line(a.productTitle ? esc(a.productTitle) : null, a.amountCents ? `renews at ${money(a.amountCents, a.currency)}` : null, paid),
+    line(a.reason ? `Reason: ${words(a.reason)}` : null, a.cancelNote ? `"${esc(a.cancelNote)}"` : null),
+    a.change === 'ended' ? 'Canceled now' : ends,
+    `Whop: ${line(a.id, a.userId)}`,
+  ].filter(Boolean).join('\n');
+}
+
 // name: the business, so a channel shared by several businesses shows whose alert it is.
 export function rootText(a, info, tz, name = null) {
   const head = `${name ? `${esc(name)}: ` : ''}New ${title(a).toLowerCase()}`;
-  return `*${head}* ${money(a.amountCents, a.currency) || ''}`.trim() + `\n${details(a, info, tz)}`;
+  const amount = a.kind === 'cancel' ? '' : money(a.amountCents, a.currency) || '';
+  return `*${head}* ${amount}`.trim() + `\n${details(a, info, tz)}`;
 }
 
 // Statuses where the team has to respond (the due date matters).
@@ -124,6 +177,11 @@ const NEEDS_US = /needs_response|awaiting_merchant/;
 
 export function replyText(a, info, tz) {
   const amount = money(a.amountCents, a.currency);
+  if (a.kind === 'cancel') {
+    if (a.change === 'reversed') return '*Cancellation taken back* · The membership renews as normal';
+    if (a.change === 'ended') return '*Membership canceled* · Access ended';
+    return `*Cancellation scheduled* · ${cancelDetails(a, tz).split('\n').slice(0, -1).join(' · ')}`;
+  }
   if (a.kind === 'refund') {
     const head = a.action === 'created' ? `Refund ${a.status === 'succeeded' ? 'issued' : 'started'}` : 'Refund update';
     return line(`*${head}* ${amount || ''}`.trim(), a.status ? `Status: ${words(a.status)}` : null, a.reason ? `Reason: ${words(a.reason)}` : null, a.failure ? esc(a.failure) : null);
@@ -165,7 +223,8 @@ async function postIn(deps, a, info, channel) {
   const key = threadKey(a);
   const claimKey = `${key}@${channel}`;
   let thread = await postedThread(deps, key, channel);
-  if (!thread && a.kind === 'refund') return null;
+  // Taking back a cancellation nobody saw posted is not news.
+  if (!thread && a.kind === 'cancel' && a.change === 'reversed') return null;
   if (!thread && (await store.claimAlertThread(claimKey, channel))) {
     try {
       const ts = await slack.post({ channel, text: rootText(a, info, tz, sourceOf(deps).name) });
@@ -196,7 +255,7 @@ export async function processAlert(deps, eventId) {
     try {
       const done = await store.alertPost(eventId, channel);
       if (done) { posted ||= Boolean(done.ts); continue; }
-      info ??= await paymentInfo(deps, a.paymentId);
+      info ??= await paymentInfo(deps, a.paymentId, a);
       const ts = await postIn(deps, a, info, channel);
       await store.markAlertPost(eventId, channel, ts);
       posted ||= Boolean(ts);

@@ -5,7 +5,7 @@
 import { waitUntil } from '@vercel/functions';
 import { deps } from '../../lib/context.js';
 import { readToken } from '../../lib/token.js';
-import { GHL_WEBHOOK, ghlWebhookToken, ingestContact } from '../../lib/ghlpay.js';
+import { GHL_WEBHOOK, ghlWebhookToken, pingContact } from '../../lib/ghlpay.js';
 import { authorized, json } from '../form/_auth.js';
 
 export async function GET(request) {
@@ -23,12 +23,8 @@ export async function POST(request) {
   const contactId = body.contact_id || body.contactId || body.contact?.id || new URL(request.url).searchParams.get('contact_id');
   if (!contactId || !/^[A-Za-z0-9]{10,40}$/.test(contactId)) return json({ error: 'no contact id' }, 400);
   const d = deps();
-  // GHL can fire before the transaction is listed: look again shortly; the hourly sweep is the backstop.
-  waitUntil((async () => {
-    for (const wait of [0, 15_000, 45_000]) {
-      if (wait) await new Promise((r) => setTimeout(r, wait));
-      if (await ingestContact(d, contactId)) return;
-    }
-  })().catch((e) => console.error('GHL payment ping failed', contactId, e)));
+  // GHL can fire before the transaction is listed: pingContact looks again within the time limit;
+  // the hourly sweep picks up anything later.
+  waitUntil(pingContact(d, contactId).catch((e) => console.error('GHL payment ping failed', contactId, e)));
   return json({ received: contactId });
 }
