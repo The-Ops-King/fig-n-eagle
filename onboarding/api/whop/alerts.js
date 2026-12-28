@@ -5,7 +5,7 @@
 import { waitUntil } from '@vercel/functions';
 import { verifyWhopSignature } from '../../lib/whop.js';
 import { deps } from '../../lib/context.js';
-import { ALERT_EVENTS, alertSources, sourceDeps, processAlert } from '../../lib/alerts.js';
+import { isAlertEvent, alertSources, sourceDeps, processAlert } from '../../lib/alerts.js';
 
 export async function POST(request) {
   const d = deps();
@@ -31,7 +31,7 @@ export async function POST(request) {
   let event;
   try { event = JSON.parse(rawBody); } catch { return new Response('bad json', { status: 400 }); }
   console.log(`whop alerts ${source.key}: ${event.type} ${event.id || ''}`);
-  if (!ALERT_EVENTS.has(event.type)) return Response.json({ ignored: event.type });
+  if (!isAlertEvent(event)) return Response.json({ ignored: event.type });
 
   const sd = sourceDeps(d, source);
   const eventId = event.id || request.headers.get('webhook-id');

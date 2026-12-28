@@ -6,7 +6,7 @@ import { waitUntil } from '@vercel/functions';
 import { verifyWhopSignature, normalizePayment } from '../../lib/whop.js';
 import { deps } from '../../lib/context.js';
 import { processPayment } from '../../lib/service.js';
-import { ALERT_EVENTS, processAlert } from '../../lib/alerts.js';
+import { isAlertEvent, processAlert } from '../../lib/alerts.js';
 
 export async function POST(request) {
   const rawBody = await request.text();
@@ -26,7 +26,7 @@ export async function POST(request) {
   let event;
   try { event = JSON.parse(rawBody); } catch { return new Response('bad json', { status: 400 }); }
   console.log(`whop webhook ${d.cfg.client}: ${event.type} ${event.id || ''}`);
-  if (ALERT_EVENTS.has(event.type) && d.cfg.alerts) {
+  if (isAlertEvent(event) && d.cfg.alerts) {
     const eventId = event.id || request.headers.get('webhook-id');
     const isNew = await d.store.insertAlertEvent(eventId, event.type, rawBody);
     if (isNew) waitUntil(processAlert(d, eventId).catch((e) => console.error(e)));

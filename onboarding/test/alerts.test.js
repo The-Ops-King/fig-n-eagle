@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeAlert, processAlert, rootText, replyText, ALERT_EVENTS, alertSources, sourceDeps } from '../lib/alerts.js';
+import { normalizeAlert, processAlert, rootText, replyText, ALERT_EVENTS, isAlertEvent, alertSources, sourceDeps } from '../lib/alerts.js';
 import { normalizePayment } from '../lib/whop.js';
 import { runCron } from '../lib/service.js';
 import { testConfig, fakeGhl, memoryStore, paymentEvent } from './fakes.js';
@@ -93,10 +93,54 @@ test('refund request (resolution center case) starts its own thread; closing it 
   assert.equal(slack.posts[1].text, '*Refund request update* · Status: Closed · Outcome: Customer won · Refunded by merchant');
 });
 
-test('a refund with no dispute or request on the payment does not post', async () => {
+test('a refund the team makes with no request in Whop starts its own thread, with the buyer', async () => {
   const { slack, receive } = setup();
-  assert.equal(await receive(refund({ payment_id: 'pay_77' })), 'skipped');
-  assert.equal(slack.posts.length, 0);
+  // Whop's refund.created shape: the payment nested, with its user.
+  const e = { id: 'msg_rf_77', type: 'refund.created', data: { id: 'rf_77', amount: 997, currency: 'usd', status: 'succeeded',
+    payment: { id: 'pay_77', user: { name: 'Ryan W', email: 'ryan@example.com' } } } };
+  assert.equal(await receive(e), 'posted');
+  assert.equal(slack.posts.length, 1);
+  assert.equal(slack.posts[0].threadTs, undefined);
+  assert.match(slack.posts[0].text, /^\*Test: New refund\* \$997\.00\nRyan W · ryan@example\.com\nStatus: Succeeded\nWhop: rf_77 · pay_77$/);
+  await receive({ ...e, id: 'msg_rf_77u', type: 'refund.updated' });
+  assert.equal(slack.posts[1].threadTs, 'ts_1');
+});
+
+// Whop's membership.updated shape (seller side: no buyer name or email, only the user id).
+const membership = (over = {}, previous = undefined, type = 'membership.updated') => ({ id: `msg_${type}_${JSON.stringify(previous)}`, type, previous_attributes: previous, data: {
+  id: 'mem_1', user_id: 'user_1', status: 'active', cancel_at_period_end: true, cancels_at: '2027-01-15T17:00:00Z', current_period_end: '2027-01-15T17:00:00Z',
+  cancel_option: 'too_expensive', cancellation_reason: 'Money is tight', product: { id: 'prod_1', title: 'Mentor Family LIVE' },
+  renewal_price: { amount: '997.00', currency: 'usd' }, ...over } });
+
+test('a cancellation at period end posts; it ending and being taken back reply in its thread', async () => {
+  const { slack, receive } = setup();
+  assert.equal(await receive(membership({}, { cancel_at_period_end: false })), 'posted');
+  assert.equal(slack.posts[0].text, '*Test: New cancellation (at end of period)*\nMentor Family LIVE · renews at $997.00\nReason: Too expensive · "Money is tight"\nAccess ends Jan 15, 2027\nWhop: mem_1 · user_1');
+  assert.equal(await receive(membership({ cancel_at_period_end: false }, { cancel_at_period_end: true })), 'posted');
+  assert.deepEqual([slack.posts[1].threadTs, slack.posts[1].text], ['ts_1', '*Cancellation taken back* · The membership renews as normal']);
+  assert.equal(await receive(membership({ status: 'canceled' }, { status: 'active' })), 'posted');
+  assert.deepEqual([slack.posts[2].threadTs, slack.posts[2].text], ['ts_1', '*Membership canceled* · Access ended']);
+});
+
+test('a membership canceled right away posts; taking back a cancellation nobody saw does not', async () => {
+  const { slack, receive } = setup();
+  assert.equal(await receive(membership({ id: 'mem_2', status: 'canceled', cancel_at_period_end: false }, { status: 'active' })), 'posted');
+  assert.match(slack.posts[0].text, /^\*Test: New cancellation\*\nMentor Family LIVE · renews at \$997\.00\nReason: Too expensive · "Money is tight"\nCanceled now\nWhop: mem_2 · user_1$/);
+  assert.equal(await receive(membership({ id: 'mem_3', cancel_at_period_end: false }, { cancel_at_period_end: true })), 'skipped');
+  assert.equal(slack.posts.length, 1);
+});
+
+test('only membership updates about cancelling are alerts', () => {
+  assert.equal(isAlertEvent(membership({}, { cancel_at_period_end: false })), true);
+  assert.equal(isAlertEvent(membership({ status: 'canceled' }, { status: 'active' })), true);
+  assert.equal(isAlertEvent(membership({ status: 'canceled' }, undefined, 'membership.deactivated')), true);
+  assert.equal(isAlertEvent(membership({}, { current_period_end: '2026-12-15T17:00:00Z' })), false); // a renewal
+  assert.equal(isAlertEvent(membership({}, { metadata: {} })), false);
+  assert.equal(isAlertEvent(membership({})), false); // no previous_attributes: can't tell what changed
+  assert.equal(isAlertEvent(membership({ status: 'expired' }, undefined, 'membership.deactivated')), false);
+  assert.equal(isAlertEvent(membership({}, { cancel_at_period_end: false }, 'membership.activated')), false);
+  assert.equal(isAlertEvent(refund()), true);
+  assert.equal(isAlertEvent({ type: 'payment.succeeded' }), false);
 });
 
 test('same payment, two events at once: one new message, the other replies under it', async () => {
@@ -217,8 +261,9 @@ test('a thread started before channels were per business still gets the replies'
   await deps.store.claimAlertThread('pay_1', CHANNEL);
   await deps.store.setAlertThreadTs('pay_1', 'ts_old');
   await receive(refund());
-  // Reply in the old thread; no thread in the shared channel, so the refund doesn't post there.
-  assert.deepEqual(slack.posts.map((p) => [p.channel, p.threadTs]), [[CHANNEL, 'ts_old']]);
+  // Reply in the old thread; no thread in the other channel yet, so the refund starts one there.
+  assert.deepEqual(slack.posts.map((p) => [p.channel, p.threadTs]), [[CHANNEL, 'ts_old'], [slack.posts[1].channel, undefined]]);
+  assert.notEqual(slack.posts[1].channel, CHANNEL);
 });
 
 test('alerts config: channel lists and businesses are checked', () => {
