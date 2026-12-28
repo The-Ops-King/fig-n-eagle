@@ -25,8 +25,25 @@
         "Family Consultation Call",
         "Hot Swap Calls",
         "Hot Swap On-Call"
+      ],
+      "except": [
+        { "id": "31zwhMn36E3TBYZz1sFZ", "name": "Family Clarity Call (C), setters" }
       ]
     },
+    "postSaleCalendars": [
+      { "id": "5bb0B14dbrPaZtdLKCx5", "name": "Mentor Family Welcome Call" },
+      { "id": "C8HxkFTLykJ8RWazXKos", "name": "Capability Series - Welcome Call" },
+      { "id": "ZuiYlbYuLvQKHWd5SrUR", "name": "Mentor Family Coaching - Welcome Call" },
+      { "id": "CTS42EZS2GBBvhGPrruh", "name": "Fig & Eagle Connection Call" },
+      { "id": "EZ1JSNCXFHHykEzURAft", "name": "Mentor Call" },
+      { "id": "TOPUyLhaJ3ZDieUU817B", "name": "Coaching Call (LK)" },
+      { "id": "nPbLLw1K7olbYqPEFhDf", "name": "Fig & Eagle Coaching Call" },
+      { "id": "ugXJb5Cpvci89tJ0ezvh", "name": "Coaching Call" },
+      { "id": "snwqlmSGnE4CYOtmR2LZ", "name": "Meet & Greet Call with Scott" },
+      { "id": "EIX0Z5Ch46yEv2ETDuqb", "name": "Christmas Special Connect" },
+      { "id": "lVXHHQBMiVkwgO5L4zXW", "name": "Hot Swap Test - Khaled" },
+      { "id": "t3MGzAKMpNBBJbme1A6o", "name": "Hot Swap Test - JT" }
+    ],
     "fields": {
       "paymentType": "IBKZjmcxNpKGpmQzdAzi",
       "cashCollected": "Nf78NPDAYmvLlnAaynll",
