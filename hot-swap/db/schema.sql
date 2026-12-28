@@ -114,6 +114,12 @@ ALTER TABLE swap_requests ADD COLUMN IF NOT EXISTS escalation_ts TEXT;
 ALTER TABLE swap_requests ADD COLUMN IF NOT EXISTS tagged_at TIMESTAMPTZ;
 ALTER TABLE swap_requests ADD COLUMN IF NOT EXISTS tag_cleared_at TIMESTAMPTZ;
 
+-- After-call owner check: every claimed swap must end with the claimer as the appointment's owner.
+-- NULL = claimed before this existed (never touched) | pending | done | skipped | failed.
+ALTER TABLE swap_requests ADD COLUMN IF NOT EXISTS owner_state TEXT;
+ALTER TABLE swap_requests ADD COLUMN IF NOT EXISTS owner_attempts SMALLINT NOT NULL DEFAULT 0;
+ALTER TABLE swap_requests ADD COLUMN IF NOT EXISTS owner_moved_at TIMESTAMPTZ;
+
 -- Personal calendar used for availability of someone added from Slack.
 ALTER TABLE pool_overrides ADD COLUMN IF NOT EXISTS availability_calendar_id TEXT;
 

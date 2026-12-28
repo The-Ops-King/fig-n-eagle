@@ -37,19 +37,21 @@ test('claimer on the calendar team gets the appointment itself', async () => {
   assert.match(ghl.calls.find((c) => c[0] === 'note')[1], /moved to Happiness's calendar/);
 });
 
-test('claimer not on the team: appointment stays, says why, credit still moves', async () => {
+test('claimer not on the team: appointment waits for the after-call check, says why, credit still moves', async () => {
   const ghl = fakeGhl();
   const r = await creditClaimer(cfg, ghl, team, req, outsider);
   assert.equal(ghl.calls.some((c) => c[0] === 'appt' || c[0] === 'tag'), false);
   assert.equal(r.tagged, false);
-  assert.match(r.problems.join(), /not on the Family Clarity Call \(B\) team/);
+  assert.deepEqual(r.problems, []);
+  assert.match(r.later, /Outsider isn't on the Family Clarity Call \(B\) team/);
+  assert.match(ghl.calls.find((c) => c[0] === 'note')[1], /stays under Vince Snyder until the call is over, then moves to Outsider/);
   assert.deepEqual(r.done, ['deal owner', 'contact owner', 'note added']);
 });
 
-test('a failed appointment move is reported and does not stop the credit', async () => {
+test('a failed appointment move is left for the after-call check and does not stop the credit', async () => {
   const ghl = { ...fakeGhl(), setAppointmentOwner: async () => { throw new Error('GHL 422'); } };
   const r = await creditClaimer(cfg, ghl, team, req, happiness);
-  assert.match(r.problems.join(), /appointment \(GHL 422/);
+  assert.match(r.later, /GHL 422/);
   assert.deepEqual(r.done, ['deal owner', 'contact owner', 'note added']);
 });
 

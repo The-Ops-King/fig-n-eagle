@@ -9,7 +9,7 @@
 //   with header  Authorization: Bearer $CRON_SECRET
 import { context } from '../../lib/context.js';
 import { dateKey, nextDateKey, parts } from '../../lib/time.js';
-import { publishRoster, sweepCoverMessages, escalateGaps, clearSwapTags } from '../../lib/service.js';
+import { publishRoster, sweepCoverMessages, escalateGaps, clearSwapTags, settleSwapOwners } from '../../lib/service.js';
 
 export async function GET(request) {
   if (request.headers.get('authorization') !== `Bearer ${process.env.CRON_SECRET}`) {
@@ -26,6 +26,8 @@ export async function GET(request) {
 
   // Every hour: drop "needs cover" messages for hours that got covered or are over.
   await sweepCoverMessages(cfg, ctx.slack, now, ctx.team).catch((e) => console.error('sweep failed', e));
+  // Every hour: make sure the closer who took a swapped call owns it once it's over.
+  await settleSwapOwners(cfg, { ...ctx, now }).catch((e) => console.error('owner check failed', e));
   // Every hour: remove the hot-swap tag from contacts whose swapped call is over.
   await clearSwapTags(cfg, ctx.ghl, now).catch((e) => console.error('tag clear failed', e));
   if (!url.searchParams.get('phase') && localHour === (cfg.schedule?.escalateHour ?? 21)) {

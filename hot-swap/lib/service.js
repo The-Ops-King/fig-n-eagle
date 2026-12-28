@@ -1209,13 +1209,14 @@ export async function claimSwap(cfg, { ghl, slack, team, requestId, slackUserId,
 
   // The appointment moves to the claimer when they're on its calendar's team (GHL allows no one
   // else), so it lands on their GHL and Google calendar. Credit also moves via deal + contact owner.
-  const { done: did, problems, tagged, moved } = await creditClaimer(cfg, ghl, team, req, me);
+  const { done: did, problems, later, tagged, moved } = await creditClaimer(cfg, ghl, team, req, me);
   const next = moved
     ? 'Same Zoom link for the prospect, and you\'re now the host: join from your calendar.'
-    : 'The call stays on the original calendar, so join with the Zoom link on the appointment in GHL and ask the original closer to make you host.';
+    : 'Join with the Zoom link on the appointment in GHL and ask the original closer to make you host.';
   if (tagged) await store.markTagged(req.id);
   const status = [
     did.length ? `Moved to you in GHL: ${did.join(', ')}.` : '',
+    later ? `The appointment can't move yet (${later}). I'll move it to ${me.name} after the call, so the credit goes to them.` : '',
     problems.length ? `⚠️ Not updated: ${problems.join('; ')}. Fix it in GHL so you get credit.` : '',
   ].filter(Boolean).join(' ');
 
@@ -1270,6 +1271,7 @@ export async function clearSwapTags(cfg, ghl, now = Date.now()) {
 export async function creditClaimer(cfg, ghl, team, req, me) {
   const done = [];
   const problems = [];
+  let later = ''; // why the appointment has to wait for the after-call check (settleSwapOwners)
   const from = team.byId.get(req.from_ghl_user_id)?.name || 'the original closer';
   let moved = false;
   let tagged = false;
@@ -1283,9 +1285,9 @@ export async function creditClaimer(cfg, ghl, team, req, me) {
       catch (e) { problems.push(`"${swapTag(cfg)}" tag (${e.message.slice(0, 80)}); the lead may get pre-call messages again`); }
     }
     if (onTeam) { await ghl.setAppointmentOwner(req.appointment_id, me.ghlUserId); moved = true; done.push('appointment (now on your calendar)'); }
-    else problems.push(`appointment (you're not on the ${cal?.name || 'calendar'} team in GHL, so it stays on ${from}'s calendar)`);
-  } catch (e) { problems.push(`appointment (${e.message.slice(0, 80)})`); }
-  if (!req.contact_id) return { done, problems: [...problems, 'no contact on the appointment'], tagged, moved };
+    else later = `${me.name} isn't on the ${cal?.name || 'calendar'} team in GHL`;
+  } catch (e) { later = e.message.slice(0, 80); }
+  if (!req.contact_id) return { done, problems: [...problems, 'no contact on the appointment'], later, tagged, moved };
   try {
     const [deal] = await ghl.openOpportunities(req.contact_id, cfg.ghl.dealPipelineIds || []);
     if (deal) { await ghl.setOpportunityOwner(deal.id, me.ghlUserId); done.push('deal owner'); }
@@ -1297,8 +1299,95 @@ export async function creditClaimer(cfg, ghl, team, req, me) {
     const when = `${formatTime(Date.parse(req.appt_start), cfg.timezone)} ET on ${formatDay(dateKey(Date.parse(req.appt_start), cfg.timezone))}`;
     await ghl.addNote(req.contact_id,
       `Hot swap: ${from} couldn't take the ${when} call${req.reason ? ` (${req.reason})` : ''}. ${me.name} took it. ` +
-      `Deal and contact owner moved to ${me.name}. ${moved ? `The appointment moved to ${me.name}'s calendar.` : `The calendar appointment stays under ${from}.`}`, me.ghlUserId);
+      `Deal and contact owner moved to ${me.name}. ${moved ? `The appointment moved to ${me.name}'s calendar.` : `The appointment stays under ${from} until the call is over, then moves to ${me.name}.`}`, me.ghlUserId);
     done.push('note added');
   } catch (e) { problems.push(`note (${e.message.slice(0, 80)})`); }
-  return { done, problems, tagged, moved };
+  return { done, problems, later, tagged, moved };
+}
+
+// ---------- after the call: the claimer must end up as the owner ----------
+
+const OWNER_CHECK_DAYS = 30;
+const OWNER_CHECK_TRIES = 3;
+
+// A calendar the claimer can own this appointment on: null when its current one already works,
+// otherwise the first shared sales calendar with the claimer on its team. Only the shared ones
+// (ghl.transferCalendarIds) count: post-call notes and payment credit come from those, not from
+// closers' own calendars.
+async function calendarForOwner(cfg, ghl, appt, userId) {
+  const onTeam = async (id) => ((await ghl.calendar(id))?.teamMembers || []).some((m) => m.userId === userId);
+  const shared = cfg.ghl.transferCalendarIds || [];
+  if (shared.includes(appt.calendarId) && await onTeam(appt.calendarId)) return null;
+  for (const id of shared) if (id !== appt.calendarId && await onTeam(id)) return id;
+  throw new Error("the claimer isn't on the team of any shared sales calendar in GHL");
+}
+
+// One claimed swap. Returns 'wait' (rescheduled, call still ahead), 'done' or 'skipped'.
+async function settleOwner(cfg, ghl, team, req, { now, db }) {
+  const claimer = req.claimed_by_ghl;
+  const appt = await ghl.findEvent(req.appointment_id);
+  if (!appt || appt.deleted || ['cancelled', 'invalid'].includes(appt.appointmentStatus)) return 'skipped';
+  // Moving a call that hasn't happened yet can change its Zoom link, so a rescheduled one waits.
+  if (Date.parse(appt.startTime) > now - 2 * HOUR) return 'wait';
+  // Someone put a third closer on it by hand after the claim. That's a decision, not a leftover.
+  if (![claimer, req.from_ghl_user_id].includes(appt.assignedUserId)) {
+    throw Object.assign(new Error('someone else now owns the appointment in GHL'), { final: true });
+  }
+
+  const calendarId = await calendarForOwner(cfg, ghl, appt, claimer);
+  if (appt.assignedUserId !== claimer || calendarId) {
+    // Same protection as at claim time: GHL treats the move as a new booking.
+    if (req.contact_id) {
+      await ghl.addTags(req.contact_id, [swapTag(cfg)]);
+      await db.markTagged(req.id);
+      await db.markOwnerMoved(req.id);
+    }
+    await ghl.transferPastAppointment(appt.id || req.appointment_id, { userId: claimer, calendarId, address: appt.address });
+    const after = await ghl.getAppointment(req.appointment_id);
+    if (after.assignedUserId !== claimer || (calendarId && after.calendarId !== calendarId)) throw new Error('GHL accepted the change but the owner is still wrong');
+    if (req.contact_id) {
+      const name = team.byId.get(claimer)?.name || (await ghl.user(claimer))?.name || 'the closer who took it';
+      const cal = calendarId ? ` on ${(await ghl.calendar(calendarId))?.name || 'a shared calendar'}` : '';
+      await ghl.addNote(req.contact_id, `Hot swap: the call is over, so the appointment moved to ${name}${cal}. They took the call.`, claimer)
+        .catch((e) => console.error(`hot-swap note failed for request ${req.id}`, e.message));
+    }
+  }
+
+  // Deal and contact moved at claim time. Put them back only if they reverted to the original
+  // closer; anyone else (the post-sale team) got them on purpose.
+  if (req.contact_id && req.from_ghl_user_id) {
+    const deal = await ghl.latestOpportunity(req.contact_id, cfg.ghl.dealPipelineIds || []);
+    if (deal?.assignedTo === req.from_ghl_user_id) await ghl.setOpportunityOwner(deal.id, claimer);
+    if (await ghl.contactOwner(req.contact_id) === req.from_ghl_user_id) await ghl.setContactOwner(req.contact_id, claimer);
+  }
+  return 'done';
+}
+
+// Hourly: once a swapped call is over (2 hours past its start), make sure its claimer owns the
+// appointment, whatever happened at claim time. Failures are retried each hour, then posted once
+// in the swap's thread. Swaps claimed before this existed have no owner_state and are left alone.
+export async function settleSwapOwners(cfg, { ghl, slack, team, now = Date.now(), db = store }) {
+  const iso = (ms) => new Date(ms).toISOString();
+  const rows = await db.ownerChecksDue(cfg.client, iso(now - OWNER_CHECK_DAYS * 24 * HOUR), iso(now - 2 * HOUR));
+  const result = { done: 0, skipped: 0, waiting: 0, failed: 0 };
+  for (const req of rows) {
+    try {
+      const state = await settleOwner(cfg, ghl, team, req, { now, db });
+      if (state === 'wait') { result.waiting++; continue; }
+      await db.setOwnerState(req.id, state);
+      result[state]++;
+    } catch (e) {
+      result.failed++;
+      console.error(`hot-swap owner check failed for request ${req.id}`, e.message);
+      const tries = await db.ownerCheckFailed(req.id, e.message.slice(0, 300));
+      if (!e.final && tries < OWNER_CHECK_TRIES) continue;
+      const who = mention(req.claimed_by_slack, team.byId.get(req.claimed_by_ghl)?.name || 'the claimer');
+      const text = `⚠️ ${mention(team.manager.slackUserId, team.manager.name)} ${who} took *${req.contact_name}*, but I couldn't make them the owner of the appointment in GHL (${e.message.slice(0, 120)}). Someone needs to check who owns it, so the right closer gets the credit.`;
+      try {
+        await slack.post(req.channel || cfg.slack.channelId, text, undefined, req.ts ? { thread_ts: req.ts } : {});
+        await db.setOwnerState(req.id, 'failed', e.message.slice(0, 300));
+      } catch (err) { console.error(`hot-swap owner alert failed for request ${req.id}`, err.message); }
+    }
+  }
+  return result;
 }
