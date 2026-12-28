@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { processPayment, submitForm, saveSpouse, homeState, runCron, formState, FormError } from '../lib/service.js';
-import { inviteSpouses, e164 } from '../lib/spouse.js';
+import { inviteSpouses, inviteOnSign, e164 } from '../lib/spouse.js';
 import { ghlClient, GhlError } from '../lib/ghl.js';
 import { loadConfig } from '../lib/config.js';
 import { normalizePayment } from '../lib/whop.js';
@@ -322,4 +322,30 @@ test('the switch is an env var per program', async () => {
     const { loadConfig: fresh } = await import('../lib/config.js?switch');
     assert.deepEqual(fresh('fig-n-eagle').programs.map((p) => p.spouse.from), ['2026-12-29T17:00:00Z', undefined]);
   } finally { delete process.env.SPOUSE_INVITES_FROM_LIVE; }
+});
+
+test('the signature ping invites right away, only for the buyer who signed', async () => {
+  const x = await setup();
+  const row = await x.row();
+  const e = paymentEvent({ id: 'pay_2' });
+  await x.store.insertPayment(normalizePayment(e), JSON.stringify(e));
+  await x.store.update('pay_2', { ...row, id: 'pay_2', contact_id: 'other' });
+  await x.sign();
+  const out = await inviteOnSign(x.deps, 'c1', { sleep: async () => assert.fail('no need to look again') });
+  assert.equal(out.invited, 1);
+  assert.equal(x.tagged().length, 1);
+  assert.equal((await x.store.get('pay_2')).spouse_status, 'waiting');
+  // A second ping, or the hourly run afterwards, sends nothing more.
+  await inviteOnSign(x.deps, 'c1', { sleep: async () => {} });
+  assert.equal(x.tagged().length, 1);
+});
+
+test('the signature ping looks again when the signed tag shows up late, and never invites without it', async () => {
+  const x = await setup();
+  let looks = 0;
+  await inviteOnSign(x.deps, 'c1', { sleep: async () => { looks++; } });
+  assert.equal(looks, 2);
+  assert.equal(x.tagged().length, 0);
+  assert.equal((await inviteOnSign(x.deps, 'c1', { sleep: () => x.sign() })).invited, 1);
+  assert.equal(x.tagged().length, 1);
 });

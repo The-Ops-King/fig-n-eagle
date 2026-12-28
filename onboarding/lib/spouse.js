@@ -1,8 +1,8 @@
 // Invites the second parent from the closer form, once the buyer has signed the agreement.
-// The hourly cron looks at submitted forms with a second parent. When the buyer's contact carries the
-// program's signed tag (added by the GHL workflow AGREEMENT SIGNED), the second parent's own contact is
-// found by email or created, and gets the program's spouse tag. That tag starts the GHL workflow that
-// sends their login and welcome.
+// When a buyer signs, the GHL workflow AGREEMENT SIGNED adds the program's signed tag to their contact and
+// then pings the app (api/ghl/signed.js). The second parent's own contact is found by email or created, and
+// gets the program's spouse tag. That tag starts the GHL workflow that sends their login and welcome.
+// The hourly cron makes the same check for every form still waiting, in case a ping was missed.
 // The buyer's contact is only ever read here. GHL's upsert is never used: this location matches
 // contacts by phone first, so an upsert with a phone the couple shares would overwrite the buyer.
 // Each program is off until the time in its spouse.from (the env var named in spouse.fromEnv), so one can
@@ -10,10 +10,15 @@
 // will invite (spouse_status 'waiting'), so forms submitted before then, and programs without a spouse
 // workflow, are never picked up later.
 import { contactName, GhlError } from './ghl.js';
+import { makeToken } from './token.js';
 
 const HOUR = 3_600_000;
 export const SPOUSE_WATCH_DAYS = 90; // how long after the form a signature still starts the invite
 const BUDGET_MS = 20_000;
+
+export const SIGNED_WEBHOOK = 'ghl-signed';
+// The secret part of the webhook URL, like the payment ping's (ghlpay.js).
+export const signedWebhookToken = (deps) => makeToken(SIGNED_WEBHOOK, { secret: deps.secret, now: now(deps), days: 3650 });
 
 const now = (deps) => (deps.now ? deps.now() : Date.now());
 const lower = (s) => String(s || '').trim().toLowerCase();
@@ -134,14 +139,15 @@ function heldText(cfg, row, sub, r, ghl) {
 
 const PERMANENT = (e) => e instanceof GhlError && e.status >= 400 && e.status < 500 && ![401, 403, 408, 429].includes(e.status);
 
-// Called by the hourly cron. A held form is checked again each hour, and posted about once per reason.
+// Called by the hourly cron for every waiting form, and for one buyer (contactId) when they sign.
+// A held form is checked again each hour, and posted about once per reason.
 // Least recently checked first, and it stops after BUDGET_MS so a slow GHL can't use up the whole run.
-export async function inviteSpouses(deps) {
+export async function inviteSpouses(deps, contactId = null) {
   const { cfg, ghl, store } = deps;
   if (!cfg.programs.some((p) => spouseInvitesOn(p, now(deps)))) return 'off';
   const out = { invited: 0, already: 0, held: 0, waiting: 0, expired: 0, failed: 0 };
   const started = Date.now();
-  for (const { id } of await store.spousesToInvite()) {
+  for (const { id } of await store.spousesToInvite(contactId)) {
     if (Date.now() - started > BUDGET_MS) { out.stoppedEarly = true; break; }
     let row = null;
     try {
@@ -179,6 +185,20 @@ export async function inviteSpouses(deps) {
       // If this fails too, the claim runs out by itself (db.js).
       if (row) await store.update(id, { spouse_claimed_until: null }).catch((e) => console.error('spouse claim not released', id, e));
     }
+  }
+  return out;
+}
+
+// A buyer just signed. GHL can ping before the signed tag shows on the contact, or while the hourly run
+// holds the form, so look again shortly while the form is still waiting. The hourly run has the rest.
+export const SIGNED_WAITS_MS = [0, 5_000, 15_000];
+
+export async function inviteOnSign(deps, contactId, { waits = SIGNED_WAITS_MS, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  let out;
+  for (const wait of waits) {
+    if (wait) await sleep(wait);
+    out = await inviteSpouses(deps, contactId);
+    if (out === 'off' || !(await deps.store.spousesToInvite(contactId)).length || out.held) break;
   }
   return out;
 }
