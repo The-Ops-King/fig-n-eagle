@@ -46,6 +46,8 @@ export function validate(cfg) {
   for (const t of [...(pay.financing || []), pay.deposit?.paymentType, ...Object.values(pay.paymentTypeByCount || {})].filter(Boolean)) {
     need(cfg.paymentTypes.includes(t), `payment type ${t} isn't in paymentTypes (the GHL Payment Type options)`);
   }
+  need(!cfg.programs.some((p) => p.holdDeposits) || toCents(pay.deposit?.amount) > 0, 'a program with holdDeposits needs payment.deposit.amount');
+  need((pay.deposit?.otherAmounts || []).every((a) => toCents(a) > 0), 'payment.deposit.otherAmounts must be amounts');
   need((pay.planCounts || []).every((n) => Number.isInteger(n) && n >= 2 && n <= 24), 'payment.planCounts must be whole numbers from 2 to 24');
   need(!pay.planInterval || (cfg.intervals || []).includes(pay.planInterval), 'payment.planInterval must be one of intervals');
   const cc = cfg.ghl.closerCalendars;
@@ -93,7 +95,7 @@ export function paymentSettings(cfg) {
   const p = cfg.payment || {};
   return {
     financing: p.financing || [],
-    deposit: p.deposit ? { amountCents: toCents(p.deposit.amount), paymentType: p.deposit.paymentType ?? null } : null,
+    deposit: p.deposit ? { amountCents: toCents(p.deposit.amount), otherCents: (p.deposit.otherAmounts || []).map(toCents), paymentType: p.deposit.paymentType ?? null } : null,
     planCounts: p.planCounts || [],
     planInterval: p.planInterval || 'month',
     paymentTypeByCount: p.paymentTypeByCount || {},
