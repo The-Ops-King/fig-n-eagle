@@ -12,7 +12,8 @@ CREATE TABLE IF NOT EXISTS payments (
   email             TEXT,
   name              TEXT,
   paid_at           TIMESTAMPTZ,
-  -- received | ignored | duplicate | open | submitted | error | closed (paid before launch)
+  -- received | ignored | duplicate | open | submitted | error | closed (paid before launch) |
+  -- deposit (the deposit is recorded and the agreement is held until the balance is paid)
   status            TEXT        NOT NULL DEFAULT 'received',
   reason            TEXT,                                -- why ignored / what couldn't be matched
   attempts          INT         NOT NULL DEFAULT 0,
@@ -36,6 +37,9 @@ ALTER TABLE payments ADD COLUMN IF NOT EXISTS spouse_contact_id TEXT;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS spouse_invited_at TIMESTAMPTZ;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS spouse_checked_at TIMESTAMPTZ;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS spouse_claimed_until TIMESTAMPTZ;
+-- The balance of a deposit form, once it is paid: { paymentId, amountCents, paidAt, source, ref }.
+-- Its form is then 'open' again, so the closer submits it and the agreement goes out.
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS balance JSONB;
 CREATE INDEX IF NOT EXISTS payments_open ON payments (client, status) WHERE status IN ('received', 'error', 'open');
 CREATE INDEX IF NOT EXISTS payments_deal ON payments (client, deal_id);
 

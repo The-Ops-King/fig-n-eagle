@@ -96,9 +96,26 @@ export function memoryStore() {
         || all.find((r) => userId && (body(r).user?.id === userId || body(r).user_id === userId)) || null;
     },
     async update(id, patch) { Object.assign(rows.get(id), patch); },
-    async formForContact(contactId, programKey, exceptId) { return [...rows.values()].find((r) => r.contact_id === contactId && r.program_key === programKey && r.id !== exceptId && ['open', 'submitted', 'error'].includes(r.status)) || null; },
-    async formForDeal(dealId, exceptId) { return [...rows.values()].find((r) => r.deal_id === dealId && r.id !== exceptId && ['open', 'submitted'].includes(r.status)) || null; },
-    async recent(since) { return [...rows.values()].filter((r) => ['received', 'error', 'open', 'submitted'].includes(r.status) && (r.paid_at || r.received_at) >= since); },
+    async attachBalance(id, balance) {
+      const r = rows.get(id);
+      if (!['deposit', 'open', 'error'].includes(r.status) || r.balance) return false;
+      Object.assign(r, { balance, status: 'open' });
+      return true;
+    },
+    async reopenDeposits(ids, cents) {
+      const hit = ids.map((i) => rows.get(i)).filter((r) => r?.status === 'submitted' && !r.spouse_contact_id && r.submission?.totalCents === cents);
+      for (const r of hit) Object.assign(r, { status: 'deposit', agreement_requested_at: null, agreement_error: null, spouse_status: null, spouse_reason: null });
+      return hit.length;
+    },
+    async unattachedBalances(keys, cents) {
+      const all = [...rows.values()];
+      return all.filter((f) => keys.includes(f.program_key) && !f.balance && (f.status === 'deposit' || (['open', 'error'].includes(f.status) && cents.includes(f.amount_cents))))
+        .map((f) => ({ form_id: f.id, payment_id: all.filter((b) => b.id !== f.id && b.contact_id === f.contact_id && b.program_key === f.program_key && ['duplicate', 'ignored'].includes(b.status)
+          && !cents.includes(b.amount_cents) && b.paid_at > f.paid_at).sort((a, b) => a.paid_at.localeCompare(b.paid_at))[0]?.id })).filter((x) => x.payment_id);
+    },
+    async formForContact(contactId, programKey, exceptId) { return [...rows.values()].find((r) => r.contact_id === contactId && r.program_key === programKey && r.id !== exceptId && ['open', 'deposit', 'submitted', 'error'].includes(r.status)) || null; },
+    async formForDeal(dealId, exceptId) { return [...rows.values()].find((r) => r.deal_id === dealId && r.id !== exceptId && ['open', 'deposit', 'submitted'].includes(r.status)) || null; },
+    async recent(since) { return [...rows.values()].filter((r) => ['received', 'error', 'open', 'deposit', 'submitted'].includes(r.status) && ((r.paid_at || r.received_at) >= since || r.status === 'deposit' || (r.status === 'open' && r.balance))); },
     alertRows: new Map(),
     threads: new Map(),
     async insertAlertEvent(id, type, raw) {

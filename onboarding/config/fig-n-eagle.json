@@ -88,6 +88,7 @@
       "key": "live",
       "name": "Mentor Family LIVE",
       "tag": "program-live",
+      "holdDeposits": true,
       "signedTag": "agreement-signed-live",
       "spouse": {
         "tag": "spouse: mentor family live",
@@ -119,6 +120,10 @@
       "whopProductIds": []
     }
   ],
+  "reopenDeposits": [
+    "ghl_6b358d94e80bcb798e77efaa",
+    "ghl_6b36d0b039852d0800d6263a"
+  ],
   "paymentTypes": [
     "PIF",
     "Klarna",
@@ -149,6 +154,7 @@
     "planInterval": "month",
     "deposit": {
       "amount": 997,
+      "otherAmounts": [300],
       "paymentType": "$997 Deposit"
     },
     "paymentTypeByCount": {

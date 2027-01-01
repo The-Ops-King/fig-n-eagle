@@ -15,6 +15,9 @@ export function localNow(ms, timeZone) {
 
 const money = (c) => (c == null ? null
   : new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: c % 100 ? 2 : 0 }).format(c / 100));
+// A deposit whose balance was paid waits on the form since the balance.
+const balanceOf = (r) => (typeof r.balance === 'string' ? JSON.parse(r.balance) : r.balance) || null;
+const paidAtOf = (r) => balanceOf(r)?.paidAt || r.paid_at || r.received_at;
 const shortDay = (iso, timeZone) => new Intl.DateTimeFormat('en-US', { timeZone, month: 'short', day: 'numeric' }).format(new Date(iso));
 const userName = (u) => u && (u.name || [u.firstName, u.lastName].filter(Boolean).join(' ') || u.email);
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -24,25 +27,25 @@ export function missingList(rows) {
   const byClient = new Map();
   for (const r of rows) {
     const key = r.contact_id || (r.email || '').toLowerCase() || r.id;
-    const at = r.paid_at || r.received_at;
+    const at = paidAtOf(r);
     const seen = byClient.get(key);
-    if (!seen || at < (seen.paid_at || seen.received_at)) byClient.set(key, r);
+    if (!seen || at < paidAtOf(seen)) byClient.set(key, r);
   }
-  return [...byClient.values()].sort((a, b) => String(a.paid_at || a.received_at).localeCompare(String(b.paid_at || b.received_at)));
+  return [...byClient.values()].sort((a, b) => String(paidAtOf(a)).localeCompare(String(paidAtOf(b))));
 }
 
 export function missingText(cfg, list, { users = [], nowMs }) {
   const tz = cfg.timezone;
   const mention = cfg.missingForms.mention ? `<@${cfg.missingForms.mention}> ` : '';
   const lines = list.map((r) => {
-    const at = r.paid_at || r.received_at;
+    const at = paidAtOf(r);
     const days = Math.floor((nowMs - Date.parse(at)) / 86_400_000);
     const program = cfg.programs.find((p) => p.key === r.program_key)?.name;
     const closer = userName(users.find((u) => u.id === r.closer_user_id));
     return '• ' + [
       `*${r.name || r.email || 'Unknown buyer'}*`,
       program,
-      [money(r.amount_cents), `paid ${shortDay(at, tz)}`].filter(Boolean).join(' '),
+      [money(balanceOf(r)?.amountCents ?? r.amount_cents), balanceOf(r) ? 'balance' : null, `paid ${shortDay(at, tz)}`].filter(Boolean).join(' '),
       closer ? `closer ${closer}` : 'no closer found',
       days >= 1 ? `${plural(days, 'day')} waiting` : null,
       r.status === 'error' ? 'needs a look' : null,
