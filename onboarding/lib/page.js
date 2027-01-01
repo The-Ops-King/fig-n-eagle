@@ -112,7 +112,7 @@ export function renderHome({ open, deposits = [], done }, { token, timeZone }) {
 ${open.length ? open.map((x) => item(x, false)).join('') : '<p class="hint">No payments waiting.</p>'}
 <div style="margin-top:16px"><a class="ghost" style="display:inline-block;text-decoration:none;border-radius:10px;padding:10px 18px;border:1px solid var(--hairline-strong)" href="${esc(link('new'))}">Add a payment yourself</a></div></div>
 ${deposits.length ? `<div class="card"><h2>Deposits waiting for the balance</h2>
-<p class="hint" style="margin:-8px 0 16px">No agreement has gone out for these. When the balance is paid, open the client here and submit again.</p>${deposits.map((x) => item(x, false)).join('')}</div>` : ''}
+<p class="hint" style="margin:-8px 0 16px">No agreement has gone out for these. When the balance is paid, open the client here and submit again, even if the payment isn't showing.</p>${deposits.map((x) => item(x, false)).join('')}</div>` : ''}
 ${done.length ? `<div class="card"><h2>Recently submitted</h2>${done.map((x) => item(x, true)).join('')}</div>` : ''}`;
   return shell('Closer form', body);
 }
@@ -120,7 +120,7 @@ ${done.length ? `<div class="card"><h2>Recently submitted</h2>${done.map((x) => 
 export function renderForm(state, { token, paymentId, timeZone }) {
   const body = `
 <a class="back" href="/api/form?t=${esc(encodeURIComponent(token))}">&larr; All payments</a>
-<p class="lede" style="margin:-4px 0 24px">${state.deposit ? 'The deposit is already recorded. Confirm the balance so the agreement can go out.' : "Confirm the sale so the agreement can go out. Everything here is written to the client's deal in GHL."}</p>
+<p class="lede" style="margin:-4px 0 24px">${state.deposit ? 'The deposit is already recorded. Confirm the balance so the agreement can go out.' : "Confirm the sale. Everything here is written to the client's deal in GHL."}</p>
 <div id="app"></div>
 <script type="application/json" id="state">${safeJson({ ...state, token, paymentId, timeZone })}</script>`;
   return shell('Closer form', body, `<script>${TERMS_JS}\n${CLIENT_JS}</script>`);
@@ -230,7 +230,7 @@ const CLIENT_JS = String.raw`
   const option = () => options().find((o) => o.key === v.optionKey);
   const deal = () => v.deals.find((d) => d.id === v.dealId);
   // What was charged for what this form covers: the balance once the deposit is in, else the payment.
-  const paidNow = () => (isBalance() ? (D.balance ? D.balance.amountCents : null) : P ? P.amountCents : null);
+  const paidNow = () => (isBalance() ? (D.balance ? D.balance.amountCents : null) : D && D.balance ? D.amountCents + D.balance.amountCents : P ? P.amountCents : null);
   // What the payment options divide up: the whole price, or what is left of it after the deposit.
   const toCover = () => toCents(v.total) - (isBalance() ? D.amountCents : 0);
   // A deal worth no more than the deposit was never given its real price.
@@ -241,7 +241,8 @@ const CLIENT_JS = String.raw`
   // 2/3/4 payments, the deposit, else a custom plan), until the closer picks one themselves.
   function guessOption() {
     if (v.optionPicked) return false;
-    const key = guessOptionKey(options(), { totalCents: toCover(), paidCents: paidNow(), paymentType: pre().paymentType, settings: PAY });
+    // No balance payment found: the closer is here because it was paid.
+    const key = guessOptionKey(options(), { totalCents: toCover(), paidCents: paidNow(), paymentType: pre().paymentType, settings: PAY }) || (isBalance() && paidNow() == null ? 'full' : null);
     if (!key || key === v.optionKey) return false;
     setOption(key, true);
     return true;
@@ -264,22 +265,24 @@ const CLIENT_JS = String.raw`
 
   function plan() {
     return buildPlan({ option: option(), input: { total: v.total, rows: v.rows, depositAmount: v.depositAmount }, paidCents: paidNow(), intervals: S.options.intervals,
-      paymentTypeByCount: PAY.paymentTypeByCount, stage: stage(), settings: PAY, depositCents: D ? D.amountCents : null });
+      paymentTypeByCount: PAY.paymentTypeByCount, stage: stage(), settings: PAY, depositCents: D ? D.amountCents : null, savedTotalCents: D ? D.totalCents : null });
   }
   // No payment found for this step, so the closer enters its date.
   const asksDate = () => (isBalance() ? !D.balance : !P);
-  const paidAtForText = () => (asksDate() ? paidAtFromDate(v.paidDate) : isBalance() ? D.balance.paidAt : P.paidAt);
+  const dateError = () => (isBalance() && asksDate() && v.paidDate ? balanceDateError(v.paidDate, { depositPaidAt: D.paidAt, today: todayISO(), timeZone: S.timeZone }) : null);
+  const paidAtForText = () => (asksDate() ? paidAtFromDate(v.paidDate) : D && D.balance ? D.balance.paidAt : P.paidAt);
 
   let picking = 0;
   async function pickContact(c) {
     const pick = ++picking; // a slower answer for a client picked earlier is dropped
     // A different client means a different family: their saved partner, not the previous one.
     setPartner(null);
-    v.contact = c; v.results = null; v.deals = []; v.dealId = null; render();
+    v.contact = c; v.results = null; v.deals = []; v.dealId = null; v.waitingForm = null; render();
     try {
-      const { deals, partner, closerId, closer } = await api('/api/form/deals?contactId=' + encodeURIComponent(c.id));
+      const { deals, partner, closerId, closer, waitingForm } = await api('/api/form/deals?contactId=' + encodeURIComponent(c.id));
       if (pick !== picking) return;
       v.deals = deals;
+      v.waitingForm = P ? null : waitingForm;
       if (closer && !S.options.closers.some((u) => u.id === closer.id)) S.options.closers.push(closer);
       if (closerId) v.closerId = closerId;
       if (!PARTNER.some((k) => v[k])) setPartner(partner); // unless the closer already started typing
@@ -320,14 +323,14 @@ const CLIENT_JS = String.raw`
 
   const kv = (k, val) => h('div', null, h('div', { class: 'k' }, k), h('div', { class: 'v num' }, val));
   function paymentCard() {
-    if (isBalance()) {
+    if (isBalance() || (D && D.balance)) {
       return h('div', { class: 'card' },
         h('p', { class: 'eyebrow' }, 'Payment'),
         h('div', { class: 'grid kv' },
           kv('Buyer', P.name || 'Unknown'),
           kv('Email', P.email || 'Unknown'),
           kv('Deposit', money(D.amountCents) + ' on ' + fmtDay(D.paidAt)),
-          kv('Balance', D.balance ? money(D.balance.amountCents) + ' on ' + fmtDay(D.balance.paidAt) : 'Not found yet')),
+          kv('Balance', D.balance ? D.balance.payments.map((x) => money(x.amountCents) + ' on ' + fmtDay(x.paidAt)).join(', ') : 'Not found yet')),
         D.balance ? null : h('div', { class: 'msg warn', style: 'margin:16px 0' }, "We haven't found the balance payment. Only submit this if the balance was paid. Submitting sends the agreement."),
         D.balance ? null : h('div', { class: 'grid' }, field('Date the balance was paid *', text('paidDate', { type: 'date', max: todayISO() }))));
     }
@@ -357,6 +360,10 @@ const CLIENT_JS = String.raw`
       else if (v.deals.length > 1) dealsEl = field('Which deal is this sale?', h('div', null, v.deals.map((d) =>
         h('button', { type: 'button', class: 'option' + (d.id === v.dealId ? ' picked' : ''), onclick: () => chooseDeal(d) },
           d.name, h('small', null, [d.status, d.owner ? 'owner ' + d.owner : null, d.value != null ? money(Math.round(d.value * 100)) : null].filter(Boolean).join(' · '))))));
+    }
+    if (v.waitingForm) {
+      dealsEl = h('div', { class: 'msg warn' }, v.waitingForm.deposit ? "This client's deposit is already saved. " : 'This client has a payment waiting already. ',
+        h('a', { href: '/api/form?t=' + encodeURIComponent(S.token) + '&p=' + encodeURIComponent(v.waitingForm.id) }, v.waitingForm.deposit ? 'Record the balance there' : 'Fill in that form'));
     }
     // A matched payment's client is fixed; search only when there was no match (or no payment).
     if (S.contact) {
@@ -463,21 +470,22 @@ const CLIENT_JS = String.raw`
       optionHintEl.textContent = !paid || v.optionPicked ? '' : v.optionKey ? 'Picked from the ' + paid + ' paid. Change it if that is wrong.' : 'Enter the total and this is picked from the ' + paid + ' paid.';
     }
     const split = document.getElementById('split');
-    if (split) split.textContent = pl.ok ? planLabel(pl.rows) + ' = ' + money(pl.totalCents) : '';
+    if (split) split.textContent = pl.ok ? (pl.depositCents ? money(pl.depositCents) + ' deposit + ' : '') + planLabel(pl.rows) + ' = ' + money(pl.totalCents) : '';
     if (previewEl) {
       previewLabelEl.textContent = pl.kind === 'deposit' ? 'What gets saved (no agreement yet)' : 'What the agreement will say';
-      previewEl.textContent = pl.ok ? termsText(pl, { paidAt: paidAtForText(), depositPaidAt: isBalance() ? D.paidAt : null, timeZone: S.timeZone }) : 'Enter the total contract value and pick how they are paying to see the wording.';
+      previewEl.textContent = pl.ok ? termsText(pl, { paidAt: paidAtForText(), depositPaidAt: isBalance() ? D.paidAt : null, balancePayments: isBalance() && D.balance ? D.balance.payments : undefined, timeZone: S.timeZone }) : pl.kind === 'deposit' ? 'Enter the total contract value to see what gets saved.' : 'Enter the total contract value and pick how they are paying to see the wording.';
       const typed = v.total || v.rows.some((r, i) => i > 0 && r.amount);
+      const problems = (typed ? pl.errors : []).concat(dateError() || []);
       checksEl.replaceChildren(
-        pl.errors.length && typed ? h('div', { class: 'msg bad' }, h('ul', null, pl.errors.map((e) => h('li', null, e)))) : '',
+        problems.length ? h('div', { class: 'msg bad' }, h('ul', null, problems.map((e) => h('li', null, e)))) : '',
         pl.ok && pl.warnings.length ? h('div', { class: 'msg warn' }, pl.warnings.join(' ') + ' Check before submitting.') : '',
         pl.ok ? h('p', { class: 'hint' }, 'GHL Payment Type: ' + (pl.paymentType || 'left as is (no matching option)')) : '');
     }
-    const missing = [!v.contact && 'client', !v.dealId && 'deal', !v.closerId && 'closer', !v.programKey && 'program',
+    const missing = [!v.contact && 'client', !v.dealId && 'deal', !v.closerId && 'closer', !v.programKey && 'program', !v.total && 'total contract value',
       !v.optionKey && 'payment option', asksDate() && !v.paidDate && (isBalance() ? 'date the balance was paid' : 'date collected')].filter(Boolean);
     if (partnerHintEl) partnerHintEl.textContent = partnerHint();
     if (submitBtn && !v.sending) submitBtn.textContent = pl.kind === 'deposit' ? 'Save deposit' : 'Submit and send agreement';
-    if (submitBtn) submitBtn.disabled = v.sending || !pl.ok || missing.length > 0;
+    if (submitBtn) submitBtn.disabled = v.sending || !pl.ok || Boolean(dateError()) || missing.length > 0;
     if (missingEl) missingEl.textContent = missing.length ? 'Still needed: ' + missing.join(', ') + '.' : '';
   }
 

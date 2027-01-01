@@ -170,3 +170,94 @@ test('the deposit is picked whatever the total says, only where deposits are hel
   const g = (program, total, paid) => guessOptionKey(paymentOptions(settings, formStage(program, false)), { totalCents: total, paidCents: paid, settings });
   assert.deepEqual([g(cfg.programs[0], 99700, 99700), g(cfg.programs[0], NaN, 30000), g(cfg.programs[1], 99700, 99700), g(cfg.programs[0], 500000, 500000)], ['deposit', 'deposit', 'full', 'full']);
 });
+
+// ---- found in review
+
+test('4 payments of $997 is a real plan, not a deposit', async () => {
+  const d = setup();
+  const settings = paymentSettings(d.cfg);
+  assert.equal(guessOptionKey(paymentOptions(settings, 'first'), { totalCents: 398800, paidCents: 99700, settings }), 'split:4');
+  await pay(d, DEPOSIT);
+  const r = await submitForm(d, 'dep', body({ optionKey: 'split:4', total: '3988' }));
+  assert.equal(r.held, false);
+  assert.match(r.terms, /4 payments of \$997/);
+  assert.equal(d.sent.length, 1);
+});
+
+test('a balance paid in several payments lists each one; a double-charged deposit is left out', async () => {
+  const d = setup();
+  await pay(d, { ...DEPOSIT, total: { amount: '300.00' } });
+  await submitForm(d, 'dep', body());
+  await pay(d, { ...DEPOSIT, id: 'top', paid_at: '2026-12-30T20:00:00Z' });
+  await pay(d, { ...DEPOSIT, id: 'again', total: { amount: '300.00' }, paid_at: '2026-12-30T21:00:00Z' });
+  assert.equal((await d.store.get('dep')).status, 'deposit');
+  await pay(d, { ...BALANCE, id: 'b1', total: { amount: '1700.00' } });
+  await rejects(submitForm(d, 'dep', body({ optionKey: 'full' })), /\$2,997 has been paid, not \$4,997/);
+  await pay(d, { ...BALANCE, id: 'b2', total: { amount: '2000.00' }, paid_at: '2027-01-01T22:00:00Z' });
+  await rejects(submitForm(d, 'dep', body({ optionKey: 'split:2' })), /Pick "Paid in full"/);
+  await rejects(submitForm(d, 'dep', body({ optionKey: 'full', total: '4000' })), /add up to \$4,997, but the total is \$4,000/);
+  const r = await submitForm(d, 'dep', body({ optionKey: 'full' }));
+  assert.equal(r.terms, 'Total investment of $4,997, paid in full: $300 on December 30, 2026, $997 on December 30, 2026, $1,700 on December 31, 2026 and $2,000 on January 1, 2027.');
+  assert.equal(d.sent.length, 1);
+});
+
+test('a typed balance date before the deposit, or not a real day, is refused', async () => {
+  const d = setup();
+  await pay(d, DEPOSIT);
+  await submitForm(d, 'dep', body());
+  await rejects(submitForm(d, 'dep', body({ optionKey: 'full', paidDate: '2026-01-01' })), /before the deposit \(December 30, 2026\)/);
+  await rejects(submitForm(d, 'dep', body({ optionKey: 'full', paidDate: '2026-02-30' })), /Enter the date/);
+  const r = await submitForm(d, 'dep', body({ optionKey: 'full', paidDate: '2026-12-30', total: '6997' }));
+  assert.match(r.warnings.join(' '), /saved with the deposit was \$4,997/);
+});
+
+test('a deposit from before launch keeps its form once the balance is in', async () => {
+  const d = setup({ launchedAt: '2026-12-22T00:00:00Z' });
+  const { paymentId } = await submitForm(d, 'new', body({ paidDate: '2026-12-01', depositAmount: '997' }));
+  await pay(d, BALANCE);
+  assert.equal((await homeState(d)).open[0].id, paymentId);
+  await runCron(d);
+  assert.equal((await d.store.get(paymentId)).status, 'open');
+  assert.equal((await d.store.openForms(d.cfg.launchedAt)).length, 1);
+});
+
+test('a balance paid under another email goes onto the deposit form', async () => {
+  const d = setup();
+  await pay(d, DEPOSIT);
+  await submitForm(d, 'dep', body());
+  await pay(d, { ...BALANCE, customer_email: 'spouse@else.com' });
+  assert.equal((await d.store.get('bal')).status, 'open');
+  await rejects(submitForm(d, 'bal', body({ optionKey: 'full' })), /we added it there/);
+  assert.equal(d.sent.length, 0);
+  assert.deepEqual((await homeState(d)).open.map((x) => x.id), ['dep']);
+  const r = await submitForm(d, 'dep', body({ optionKey: 'full' }));
+  assert.match(r.terms, /\$4,000 on December 31, 2026/);
+});
+
+test('switched to Capability after the balance came in: both payments count', async () => {
+  const d = setup();
+  await pay(d, DEPOSIT);
+  await submitForm(d, 'dep', body());
+  await pay(d, BALANCE);
+  const r = await submitForm(d, 'dep', body({ programKey: 'cap', optionKey: 'full' }));
+  assert.equal(r.terms, 'Total investment of $4,997, paid in full on December 31, 2026.');
+  assert.deepEqual(r.warnings, []);
+});
+
+test('a second parent erased at the deposit stays erased; a second tab is told the deposit is saved', async () => {
+  const d = setup();
+  await pay(d, { ...DEPOSIT, metadata: { partner_first_name: 'John' } });
+  assert.equal((await formState(d, 'dep')).partner.firstName, 'John');
+  await submitForm(d, 'dep', body());
+  await rejects(submitForm(d, 'dep', body()), /already saved/);
+  await pay(d, BALANCE);
+  assert.equal((await formState(d, 'dep')).partner.firstName, undefined);
+});
+
+test('a reopened form is not reopened again after it is submitted on another program', async () => {
+  const d = setup({ reopenDeposits: ['dep'] });
+  await pay(d, DEPOSIT);
+  await submitForm(d, 'dep', body());
+  await submitForm(d, 'dep', body({ programKey: 'cap', optionKey: 'full', total: '997' }));
+  assert.equal((await runCron(d)).deposits.reopened, 0);
+});

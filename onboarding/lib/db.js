@@ -76,17 +76,17 @@ export function neonStore(client) {
       const assignments = sets.map((k, i) => `${k} = $${i + 1}`).join(', ');
       await raw.query(`UPDATE payments SET ${assignments} WHERE id = $${sets.length + 1} AND client = $${sets.length + 2}`, [...values, id, client]);
     },
-    // A deposit's balance came in: its form opens again. false when the form already has a balance or is done.
+    // A deposit's balance came in (or more of it): its form opens again. false when the form is done.
     async attachBalance(id, balance) {
       const rows = await q`UPDATE payments SET balance = ${JSON.stringify(balance)}::jsonb, status = 'open'
-        WHERE id = ${id} AND client = ${client} AND status IN ('deposit', 'open', 'error') AND balance IS NULL RETURNING id`;
+        WHERE id = ${id} AND client = ${client} AND status IN ('deposit', 'open', 'error') RETURNING id`;
       return rows.length > 0;
     },
     // Forms submitted before deposits were held, filed as paid in full for just the deposit: back to
     // waiting for the balance (config reopenDeposits). Only while the recorded total is still a deposit's.
-    async reopenDeposits(ids, depositCents) {
+    async reopenDeposits(ids, programKeys, depositCents) {
       const rows = await q`UPDATE payments SET status = 'deposit', agreement_requested_at = NULL, agreement_error = NULL, spouse_status = NULL, spouse_reason = NULL
-        WHERE client = ${client} AND id = ANY(${ids}) AND status = 'submitted' AND spouse_contact_id IS NULL
+        WHERE client = ${client} AND id = ANY(${ids}) AND program_key = ANY(${programKeys}) AND status = 'submitted' AND spouse_contact_id IS NULL
         AND submission ->> 'totalCents' = ${String(depositCents)} RETURNING id`;
       return rows.length;
     },
@@ -98,6 +98,11 @@ export function neonStore(client) {
           AND (f.status = 'deposit' OR (f.status IN ('open', 'error') AND f.amount_cents = ANY(${depositCents}::bigint[])))
           AND b.status IN ('duplicate', 'ignored') AND b.amount_cents <> ALL(${depositCents}::bigint[]) AND b.paid_at > f.paid_at
         ORDER BY f.id, b.paid_at`;
+    },
+    // Payments stored after a deposit for the same client and program, oldest first.
+    async laterPayments(form) {
+      return q`SELECT * FROM payments WHERE client = ${client} AND contact_id = ${form.contact_id} AND program_key = ${form.program_key} AND id <> ${form.id}
+        AND status IN ('duplicate', 'ignored') AND paid_at > ${form.paid_at} ORDER BY paid_at`;
     },
     // Another payment already holding a form for this deal (open, deposit recorded, or submitted), if any.
     async formForDeal(dealId, exceptId) {
@@ -169,14 +174,14 @@ export function neonStore(client) {
     // after an ISO time. Rows still being processed are left out: they may be renewals.
     async openForms(since) {
       return q`SELECT * FROM payments WHERE client = ${client} AND status IN ('error', 'open')
-        AND COALESCE(paid_at, received_at) >= ${since}::timestamptz
+        AND (COALESCE(paid_at, received_at) >= ${since}::timestamptz OR balance IS NOT NULL)
         ORDER BY COALESCE(paid_at, received_at)`;
     },
     // Closes every form still waiting that was paid before an ISO time (the launch wipe). Returns how many.
     async closeBefore(before, reason) {
       const rows = await q`UPDATE payments SET status = 'closed', reason = ${reason}
         WHERE client = ${client} AND status IN ('received', 'error', 'open')
-        AND COALESCE(paid_at, received_at) < ${before}::timestamptz RETURNING id`;
+        AND balance IS NULL AND COALESCE(paid_at, received_at) < ${before}::timestamptz RETURNING id`;
       return rows.length;
     },
     // true for the first caller on a day: one daily post per kind.

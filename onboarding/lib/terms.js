@@ -80,16 +80,18 @@ export function splitRows(totalCents, count, interval, paidCents = null) {
 // The option that fits what was charged against the total: the whole total is "Paid in full" (or
 // the financing provider already on the deal), an even share is that many payments, the deposit
 // amount is the deposit. Returns the option key, or null when nothing fits.
-// On a program that holds deposits, a deposit amount is the deposit whatever the total says.
+// On a program that holds deposits, a deposit amount is the deposit unless it is an even share of the
+// total (4 payments of $997).
 export function guessOptionKey(options, { totalCents, paidCents, paymentType = null, settings = {} }) {
   const held = options.find((o) => o.kind === 'deposit');
-  if (held && isDepositAmount(settings, paidCents)) return held.key;
+  const split = Number.isFinite(totalCents) && Number.isFinite(paidCents) && paidCents > 0
+    ? options.find((o) => o.kind === 'split' && o.count > 1 && Math.abs(paidCents - totalCents / o.count) <= shareTolerance(totalCents / o.count)) : null;
+  if (held && isDepositAmount(settings, paidCents)) return split?.key ?? held.key;
   const financing = options.find((o) => o.kind === 'financing' && o.paymentType && o.paymentType === paymentType);
   if (!Number.isFinite(totalCents) || totalCents <= 0 || !Number.isFinite(paidCents) || paidCents <= 0) {
     return financing?.key ?? null;
   }
   if (paidCents === totalCents) return (financing || options.find((o) => o.key === 'full'))?.key ?? null;
-  const split = options.find((o) => o.kind === 'split' && o.count > 1 && Math.abs(paidCents - totalCents / o.count) <= shareTolerance(totalCents / o.count));
   if (split) return split.key;
   const deposit = options.find((o) => o.deposit && o.deposit === paidCents);
   if (deposit) return deposit.key;
@@ -118,9 +120,10 @@ export function startingRows(option, totalCents, paidCents, interval = 'month') 
 //   input:     { total, rows: [{ count, amount, interval }] } as typed (dollars)
 //   paidCents: what the processor charged for this payment (warning when it differs), or null
 //   stage:     formStage(); settings: paymentSettings(), to tell a deposit from a real first payment
+//   savedTotalCents: 'balance' only. The total saved with the deposit (warning when it differs).
 //   depositCents: 'balance' only. The total is the whole price; the rows cover what is left after the deposit.
 // Returns { ok, errors, warnings, kind, provider, rows, totalCents, depositCents, paymentType }.
-export function buildPlan({ option, input = {}, paidCents = null, intervals = [], paymentTypeByCount = {}, stage = null, settings = {}, depositCents = null }) {
+export function buildPlan({ option, input = {}, paidCents = null, intervals = [], paymentTypeByCount = {}, stage = null, settings = {}, depositCents = null, savedTotalCents = null }) {
   const errors = [];
   const warnings = [];
   if (!option) return { ok: false, errors: ['Pick the payment option.'], warnings, rows: [] };
@@ -175,9 +178,15 @@ export function buildPlan({ option, input = {}, paidCents = null, intervals = []
       errors.push(`Only the ${money(first)} deposit is in. Pick "Deposit only, balance still to come". You'll submit again when the balance is paid, and the agreement goes out then.`);
     }
   }
-  // "Paid in full" has to be true: that sentence goes into the agreement.
-  if (!errors.length && stage === 'balance' && option.key === 'full' && Number.isFinite(paidCents) && paidCents < totalCents - 100) {
-    errors.push(`${money(depositCents + paidCents)} has been paid, not ${money(wholeCents)}. Fix the total, or pick how the rest is being paid.`);
+  // What the agreement says about the balance has to match what was paid.
+  if (!errors.length && stage === 'balance' && Number.isFinite(paidCents) && paidCents > 0) {
+    const all = money(depositCents + paidCents);
+    if (paidCents > totalCents + Math.max(100, totalCents * 0.05)) errors.push(`The deposit and the balance add up to ${all}, but the total is ${money(wholeCents)}. Fix the total.`);
+    else if (option.key === 'full' && paidCents < totalCents - 100) errors.push(`${all} has been paid, not ${money(wholeCents)}. Fix the total, or pick how the rest is being paid.`);
+    else if (option.kind !== 'financing' && option.key !== 'full' && paidCents >= totalCents - 100) errors.push(`The whole ${money(wholeCents)} has been paid. Pick "Paid in full".`);
+  }
+  if (!errors.length && stage === 'balance' && savedTotalCents && savedTotalCents !== wholeCents) {
+    warnings.push(`The total saved with the deposit was ${money(savedTotalCents)}. Now it is ${money(wholeCents)}.`);
   }
 
   if (!errors.length && option.kind !== 'financing' && Number.isFinite(paidCents) && paidCents > 0 && rows[0].amountCents !== paidCents) {
@@ -196,7 +205,15 @@ export function intervalPhrase(count, interval) {
 }
 
 // A date typed on the form ("2026-12-14") as the paid-at time. Noon UTC keeps the calendar day in US time zones.
-export const paidAtFromDate = (date) => (/^\d{4}-\d{2}-\d{2}$/.test(date || '') && Number.isFinite(Date.parse(date)) ? `${date}T12:00:00.000Z` : null);
+export const paidAtFromDate = (date) => (/^\d{4}-\d{2}-\d{2}$/.test(date || '') && Number.isFinite(Date.parse(date)) && new Date(Date.parse(date)).toISOString().startsWith(date) ? `${date}T12:00:00.000Z` : null);
+
+// Why a typed balance date can't be right, or null. today: "2026-12-31" where the closer is.
+export function balanceDateError(date, { depositPaidAt, today, timeZone }) {
+  if (!paidAtFromDate(date)) return 'Enter the date the balance was paid.';
+  if (date > today) return "The date the balance was paid can't be in the future. Submit this once it is paid.";
+  const depositDay = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(depositPaidAt));
+  return date < depositDay ? `The balance can't be paid before the deposit (${day(depositPaidAt, timeZone)}). Check the date.` : null;
+}
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const day = (iso, timeZone) => new Intl.DateTimeFormat('en-US', { timeZone, month: 'long', day: 'numeric', year: 'numeric' }).format(new Date(iso));
@@ -215,7 +232,8 @@ function planParts(rows, on) {
 
 // The sentence for the agreement's Enrollment Details (Payment Option).
 // depositPaidAt: when the deposit in plan.depositCents was paid; paidAt is then the balance's date.
-export function termsText(plan, { paidAt = null, depositPaidAt = null, timeZone = 'America/New_York' } = {}) {
+// balancePayments: [{ amountCents, paidAt }] when the balance came in several payments.
+export function termsText(plan, { paidAt = null, depositPaidAt = null, balancePayments = [], timeZone = 'America/New_York' } = {}) {
   const total = money(plan.totalCents);
   const on = paidAt ? ` on ${day(paidAt, timeZone)}` : '';
   if (plan.kind === 'deposit') return `Deposit of ${money(plan.depositCents)} paid${on}. Total investment of ${total}, ${money(plan.totalCents - plan.depositCents)} still to be paid.`;
@@ -223,7 +241,14 @@ export function termsText(plan, { paidAt = null, depositPaidAt = null, timeZone 
     const deposit = `${money(plan.depositCents)}${depositPaidAt ? ` on ${day(depositPaidAt, timeZone)}` : ''}`;
     const rest = money(plan.totalCents - plan.depositCents);
     if (plan.kind === 'financing') return `Total investment of ${total}: ${deposit} (deposit) and ${rest} paid in full through ${plan.provider} financing.`;
-    if (plan.rows.length === 1 && plan.rows[0].count === 1) return `Total investment of ${total}, paid in full: ${deposit} and ${rest}${on}.`;
+    if (plan.rows.length === 1 && plan.rows[0].count === 1) {
+      // Each payment by its own date, when they add up to the balance.
+      if (balancePayments.length > 1 && balancePayments.reduce((s, p) => s + p.amountCents, 0) === plan.totalCents - plan.depositCents) {
+        const each = [deposit, ...balancePayments.map((p) => `${money(p.amountCents)} on ${day(p.paidAt, timeZone)}`)];
+        return `Total investment of ${total}, paid in full: ${each.slice(0, -1).join(', ')} and ${each.at(-1)}.`;
+      }
+      return `Total investment of ${total}, paid in full: ${deposit} and ${rest}${on}.`;
+    }
     return `Total investment of ${total}: ${deposit} (deposit), then ${rest} as a payment plan: ${planParts(plan.rows, on)}.`;
   }
   if (plan.kind === 'financing') return `Total investment of ${total}, paid in full through ${plan.provider} financing.`;

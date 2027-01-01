@@ -2,7 +2,7 @@
 // so tests can run it against fakes.
 import { normalizePayment, isFirstPayment, programFor } from './whop.js';
 import { fieldValue, contactIdFromUrl, contactName } from './ghl.js';
-import { paymentOptions, buildPlan, termsText, planLabel, paidAtFromDate, formStage, isDepositAmount } from './terms.js';
+import { paymentOptions, buildPlan, termsText, planLabel, paidAtFromDate, formStage, isDepositAmount, balanceDateError } from './terms.js';
 import { paymentSettings } from './config.js';
 import { randomBytes } from 'node:crypto';
 import { makeToken } from './token.js';
@@ -51,15 +51,23 @@ const parseRaw = (row) => (typeof row.raw === 'string' ? JSON.parse(row.raw) : r
 // agreement. When the balance is paid the same form opens again with that payment in row.balance, and
 // submitting it sends the agreement with the whole price.
 const balanceOf = (row) => (typeof row.balance === 'string' ? JSON.parse(row.balance) : row.balance) || null;
-const balanceFrom = (p) => ({ paymentId: p.id, amountCents: p.amountCents, paidAt: p.paidAt,
-  source: p.metadata.source === 'ghl' ? 'GHL' : 'Whop', ref: p.metadata.source === 'ghl' ? p.metadata.ghl_transaction_id : p.id });
+// Everything paid after the deposit, as one balance. Another charge of the deposit's own amount is a
+// double charge, not part of it.
+async function balanceFor(store, form, newest) {
+  const stored = (await store.laterPayments(form)).filter((r) => r.id !== newest?.id).map((r) => normalizePayment(parseRaw(r)));
+  const payments = stored.concat(newest || []).filter((p) => p.amountCents > 0 && p.amountCents !== Number(form.amount_cents))
+    .sort((a, b) => Date.parse(a.paidAt) - Date.parse(b.paidAt))
+    .map((p) => ({ amountCents: p.amountCents, paidAt: p.paidAt, source: p.metadata.source === 'ghl' ? 'GHL' : 'Whop', ref: p.metadata.source === 'ghl' ? p.metadata.ghl_transaction_id : p.id }));
+  return { amountCents: payments.reduce((s, p) => s + p.amountCents, 0), paidAt: payments.at(-1)?.paidAt, payments };
+}
 const hasDeposit = (row) => Boolean(row && (row.status === 'deposit' || balanceOf(row)));
 // A form that can take this payment as its balance: its deposit is recorded, or it is still waiting on
 // the closer and was paid with a deposit amount. Another payment of a deposit amount is not a balance.
 const takesBalance = (cfg, form, program, payment) => {
   const settings = paymentSettings(cfg);
-  return Boolean(form && program.holdDeposits && form.program_key === program.key && !balanceOf(form)
-    && !isDepositAmount(settings, payment.amountCents)
+  if (!form || !program.holdDeposits || form.program_key !== program.key || form.status === 'submitted') return false;
+  if (balanceOf(form)) return payment.amountCents !== Number(form.amount_cents); // the rest of it
+  return Boolean(!isDepositAmount(settings, payment.amountCents)
     && (form.status === 'deposit' || (['open', 'error'].includes(form.status) && isDepositAmount(settings, Number(form.amount_cents)))));
 };
 // One signed team link opens the payment list; ?p= opens one payment's form (p=new: no payment on file).
@@ -160,7 +168,7 @@ async function currentCloser(deps, row, { before, scope }) {
 // list, the form and the post name the same person. Returns how many changed.
 export async function refreshClosers(deps) {
   const { cfg, store } = deps;
-  const rows = (await store.openForms(cfg.launchedAt || new Date(0).toISOString())).filter((r) => r.status === 'open' && r.contact_id && !hasDeposit(r)); // the closer already confirmed those
+  const rows = (await store.openForms(cfg.launchedAt || new Date(0).toISOString())).filter((r) => r.status === 'open' && r.contact_id && !r.submission); // on a recorded deposit the closer already confirmed who closed
   if (!rows.length) return 0;
   const scope = await closerScope(deps);
   let changed = 0;
@@ -227,7 +235,7 @@ export async function processPayment(deps, paymentId) {
     // often mark the deal won at the deposit.
     const form = contact && (await store.formForContact(contact.id, program.key, paymentId) || (deal && await store.formForDeal(deal.id, paymentId)));
     if (takesBalance(cfg, form, program, payment)) {
-      if (await store.attachBalance(form.id, balanceFrom(payment))) {
+      if (await store.attachBalance(form.id, await balanceFor(store, form, payment))) {
         await store.update(paymentId, { status: 'duplicate', error: null, program_key: program.key, contact_id: contact.id, deal_id: deal?.id || null,
           reason: `The balance of the deposit on payment ${form.id}` });
         return { balance: true };
@@ -341,7 +349,7 @@ export async function homeState(deps, { days = 30 } = {}) {
   const byPaid = (a, b) => Date.parse(b.paidAt || 0) - Date.parse(a.paidAt || 0);
   return {
     // Pre-launch rows are hidden right away; the hourly cron then closes them for good.
-    open: rows.filter((r) => ['received', 'error', 'open'].includes(r.status) && !beforeLaunch(cfg, r.paid_at || r.received_at)).map(view).sort(byPaid),
+    open: rows.filter((r) => ['received', 'error', 'open'].includes(r.status) && (balanceOf(r) || !beforeLaunch(cfg, r.paid_at || r.received_at))).map(view).sort(byPaid),
     deposits: rows.filter((r) => r.status === 'deposit').map(view).sort(byPaid),
     done: recentDone(rows.filter((r) => r.status === 'submitted').map(view).sort((a, b) => Date.parse(b.submittedAt) - Date.parse(a.submittedAt))),
   };
@@ -384,7 +392,7 @@ export async function formState(deps, paymentId) {
   const program = programOf(cfg, row, payment);
   const deal = deals.find((d) => d.id === row.deal_id) || (deals.length === 1 ? deals[0] : null);
   const deposit = row.status !== 'submitted' && hasDeposit(row);
-  const waiting = row.status !== 'submitted' && !deposit && contact; // on a deposit form the closer already confirmed who closed
+  const waiting = row.status !== 'submitted' && !row.submission && contact; // on a recorded deposit the closer already confirmed who closed
   const closerId = (waiting ? await currentCloser(deps, row, { before: payment.paidAt, scope }) : row.closer_user_id)
     || ((waiting || deposit) && scope.closers.some((u) => u.id === deal?.assignedTo) ? deal.assignedTo : null);
   return {
@@ -402,7 +410,7 @@ export async function formState(deps, paymentId) {
     deals: deals.map((d) => dealView(deps, d, users)),
     dealId: deal?.id || null,
     closerId,
-    partner: partnerPrefill(cfg, contact, payment.metadata),
+    partner: deposit && row.submission ? submissionOf(row).partner || {} : partnerPrefill(cfg, contact, payment.metadata), // what the closer left at the deposit
     options: formOptions(deps, scope, closerId),
   };
 }
@@ -433,7 +441,10 @@ export async function searchClients(deps, query) {
 export async function clientDetails(deps, contactId) {
   const [scope, deals, contact] = await Promise.all([closerScope(deps), deps.ghl.salesDeals(contactId), deps.ghl.contact(contactId)]);
   const closerId = await pickCloser(deps, { contactId, deal: deals[0] || null, scope });
+  // A form this client already has waiting: the closer should fill in that one.
+  const form = deals.length === 1 ? await deps.store.formForDeal(deals[0].id, '') : null;
   return {
+    waitingForm: form && form.status !== 'submitted' ? { id: form.id, deposit: hasDeposit(form) } : null,
     deals: deals.map((d) => dealView(deps, d, scope.users)),
     closerId,
     closer: closerId && !scope.closers.some((u) => u.id === closerId) ? { id: closerId, name: userName(scope.users, closerId) } : null,
@@ -484,10 +495,15 @@ export async function submitForm(deps, paymentId, body) {
   const stage = formStage(program, hasDeposit(row));
   const balance = stage === 'balance' ? balanceOf(row) : null;
   const depositPaidAt = stage === 'balance' ? paidAt : null;
+  // Switched to a program that doesn't hold deposits after the balance came in: both payments are this sale's.
+  const both = !stage && row ? balanceOf(row) : null;
+  const paidCents = stage === 'balance' ? balance?.amountCents ?? null : both ? depositCentsOf(row, payment) + both.amountCents : payment?.amountCents ?? null;
+  if (both) paidAt = both.paidAt;
   if (stage === 'balance') {
     paidAt = balance?.paidAt || paidAtFromDate(body.paidDate);
-    if (!paidAt) errors.push('Enter the date the balance was paid.');
-    else if (!balance && Date.parse(paidAt) > now(deps) + DAY) errors.push("The date the balance was paid can't be in the future. Submit this once it is paid.");
+    // A day of slack: the closer may be in a time zone ahead.
+    const wrong = balance ? null : balanceDateError(body.paidDate, { depositPaidAt, today: new Date(now(deps) + DAY).toISOString().slice(0, 10), timeZone: cfg.timezone });
+    if (wrong) errors.push(wrong);
   }
 
   const partner = readPartner(body);
@@ -497,11 +513,12 @@ export async function submitForm(deps, paymentId, body) {
   errors.push(...partnerErrors(partner, { invites, buyer }));
 
   const settings = paymentSettings(cfg);
-  if (stage === 'balance' && body.optionKey === 'deposit') throw new FormError(['The balance for this deposit just came in. Reload this page, then submit it with the whole price.'], 409);
+  if (stage === 'balance' && body.optionKey === 'deposit') throw new FormError([balanceOf(row) ? 'The balance for this deposit just came in. Reload this page, then submit it with the whole price.' : 'This deposit is already saved. Submit again only when the balance is paid.'], 409);
   const option = paymentOptions(settings, stage).find((o) => o.key === body.optionKey) || null;
   const plan = buildPlan({ option, input: { total: body.total, rows: body.rows, depositAmount: body.depositAmount },
-    paidCents: stage === 'balance' ? balance?.amountCents ?? null : payment?.amountCents ?? null,
-    intervals: cfg.intervals || [], paymentTypeByCount: settings.paymentTypeByCount, stage, settings, depositCents: stage === 'balance' ? depositCentsOf(row, payment) : null });
+    paidCents,
+    intervals: cfg.intervals || [], paymentTypeByCount: settings.paymentTypeByCount, stage, settings, depositCents: stage === 'balance' ? depositCentsOf(row, payment) : null,
+    savedTotalCents: stage === 'balance' ? submissionOf(row).totalCents ?? null : null });
   errors.push(...plan.errors);
 
   if (body.dealId) {
@@ -513,6 +530,12 @@ export async function submitForm(deps, paymentId, body) {
 
   if (manual || deal.id !== row.deal_id) {
     const other = await store.formForDeal(deal.id, paymentId);
+    // The balance, paid under another name or email: it belongs on the deposit's form.
+    if (!manual && takesBalance(cfg, other, program, payment)) {
+      await store.update(paymentId, { status: 'duplicate', error: null, contact_id: other.contact_id, deal_id: deal.id, program_key: program.key, reason: `The balance of the deposit on payment ${other.id}` });
+      await store.attachBalance(other.id, await balanceFor(store, other, payment));
+      throw new FormError([`This is the balance for a deposit that's already in, so we added it there. No agreement has gone out yet. Go back to All payments, open ${other.name || other.email || 'the client'} and submit that form.`], 409);
+    }
     if (['submitted', 'deposit'].includes(other?.status)) throw new FormError([other.status === 'deposit' ? 'The deposit for this deal is already recorded. Open it under "Deposits waiting for the balance".' : 'A form was already submitted for this deal.'], 409);
     // Filling in a form without a payment while this client's Whop payment waits in the list would leave that one open.
     if (manual && other) throw new FormError([`This client has a payment waiting in the list (${other.name || other.email || other.id}). Open that one instead.`], 409);
@@ -531,7 +554,7 @@ export async function submitForm(deps, paymentId, body) {
   }
 
   const held = plan.kind === 'deposit'; // recorded only: nothing that could send or sign an agreement
-  const terms = termsText(plan, { paidAt, depositPaidAt, timeZone: cfg.timezone });
+  const terms = termsText(plan, { paidAt, depositPaidAt, balancePayments: balance?.payments, timeZone: cfg.timezone });
   const dollars = (c) => Math.round(c) / 100;
   const customFields = {};
   const put = (key, value) => { if (f[key] && value != null) customFields[f[key]] = value; };
@@ -575,7 +598,7 @@ export async function submitForm(deps, paymentId, body) {
     terms,
     !hasPartner ? 'No second parent entered.' : `Second parent: ${[partner.firstName, partner.lastName].filter(Boolean).join(' ')}, ${partner.email || 'no email yet'}${partner.phone ? `, ${partner.phone}` : ''}.`,
     `Closer: ${closerName}. ${manual ? 'No payment on file. Entered by the closer.' : payment.metadata.source === 'ghl' ? `GHL payment ${payment.metadata.ghl_transaction_id} (${payment.metadata.checkout}).` : `Whop payment ${payment.id}.`}`,
-    stage !== 'balance' ? null : balance ? `Balance: ${balance.source} payment ${balance.ref}.` : 'Balance: no payment found by the app. Date entered by the closer.',
+    stage !== 'balance' ? null : balance ? `Balance: ${balance.payments.map((p) => `${p.source} payment ${p.ref}`).join(', ')}.` : 'Balance: no payment found by the app. Date entered by the closer.',
   ].filter(Boolean).join('\n');
   await ghl.addNote(body.contactId, note).catch((e) => console.error('note failed', e));
 
@@ -646,11 +669,10 @@ async function catchUpDeposits(deps) {
   const held = cfg.programs.filter((p) => p.holdDeposits).map((p) => p.key);
   const { deposit } = paymentSettings(cfg);
   if (!held.length || !deposit) return 0;
-  const reopened = cfg.reopenDeposits?.length ? await store.reopenDeposits(cfg.reopenDeposits, deposit.amountCents) : 0;
+  const reopened = cfg.reopenDeposits?.length ? await store.reopenDeposits(cfg.reopenDeposits, held, deposit.amountCents) : 0;
   let attached = 0;
   for (const { form_id: formId, payment_id: paymentId } of await store.unattachedBalances(held, [deposit.amountCents, ...deposit.otherCents])) {
-    const payment = normalizePayment(parseRaw(await store.get(paymentId)));
-    if (await store.attachBalance(formId, balanceFrom(payment))) {
+    if (await store.attachBalance(formId, await balanceFor(store, await store.get(formId)))) {
       await store.update(paymentId, { status: 'duplicate', reason: `The balance of the deposit on payment ${formId}` });
       attached++;
     }

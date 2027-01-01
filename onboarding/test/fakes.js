@@ -98,12 +98,12 @@ export function memoryStore() {
     async update(id, patch) { Object.assign(rows.get(id), patch); },
     async attachBalance(id, balance) {
       const r = rows.get(id);
-      if (!['deposit', 'open', 'error'].includes(r.status) || r.balance) return false;
+      if (!['deposit', 'open', 'error'].includes(r.status)) return false;
       Object.assign(r, { balance, status: 'open' });
       return true;
     },
-    async reopenDeposits(ids, cents) {
-      const hit = ids.map((i) => rows.get(i)).filter((r) => r?.status === 'submitted' && !r.spouse_contact_id && r.submission?.totalCents === cents);
+    async reopenDeposits(ids, keys, cents) {
+      const hit = ids.map((i) => rows.get(i)).filter((r) => r?.status === 'submitted' && keys.includes(r.program_key) && !r.spouse_contact_id && r.submission?.totalCents === cents);
       for (const r of hit) Object.assign(r, { status: 'deposit', agreement_requested_at: null, agreement_error: null, spouse_status: null, spouse_reason: null });
       return hit.length;
     },
@@ -113,6 +113,7 @@ export function memoryStore() {
         .map((f) => ({ form_id: f.id, payment_id: all.filter((b) => b.id !== f.id && b.contact_id === f.contact_id && b.program_key === f.program_key && ['duplicate', 'ignored'].includes(b.status)
           && !cents.includes(b.amount_cents) && b.paid_at > f.paid_at).sort((a, b) => a.paid_at.localeCompare(b.paid_at))[0]?.id })).filter((x) => x.payment_id);
     },
+    async laterPayments(f) { return [...rows.values()].filter((b) => b.id !== f.id && b.contact_id === f.contact_id && b.program_key === f.program_key && ['duplicate', 'ignored'].includes(b.status) && b.paid_at > f.paid_at).sort((a, b) => a.paid_at.localeCompare(b.paid_at)); },
     async formForContact(contactId, programKey, exceptId) { return [...rows.values()].find((r) => r.contact_id === contactId && r.program_key === programKey && r.id !== exceptId && ['open', 'deposit', 'submitted', 'error'].includes(r.status)) || null; },
     async formForDeal(dealId, exceptId) { return [...rows.values()].find((r) => r.deal_id === dealId && r.id !== exceptId && ['open', 'deposit', 'submitted'].includes(r.status)) || null; },
     async recent(since) { return [...rows.values()].filter((r) => ['received', 'error', 'open', 'deposit', 'submitted'].includes(r.status) && ((r.paid_at || r.received_at) >= since || r.status === 'deposit' || (r.status === 'open' && r.balance))); },
@@ -155,11 +156,11 @@ export function memoryStore() {
       Object.assign(r, { submission, spouse_status: spouseStatus, spouse_reason: null });
       return true;
     },
-    async openForms(since) { return [...rows.values()].filter((r) => ['error', 'open'].includes(r.status) && Date.parse(r.paid_at || r.received_at) >= Date.parse(since)); },
+    async openForms(since) { return [...rows.values()].filter((r) => ['error', 'open'].includes(r.status) && (r.balance || Date.parse(r.paid_at || r.received_at) >= Date.parse(since))); },
     async closeBefore(before, reason) {
       let n = 0;
       for (const r of rows.values()) {
-        if (['received', 'error', 'open'].includes(r.status) && Date.parse(r.paid_at || r.received_at) < Date.parse(before)) { Object.assign(r, { status: 'closed', reason }); n++; }
+        if (['received', 'error', 'open'].includes(r.status) && !r.balance && Date.parse(r.paid_at || r.received_at) < Date.parse(before)) { Object.assign(r, { status: 'closed', reason }); n++; }
       }
       return n;
     },
